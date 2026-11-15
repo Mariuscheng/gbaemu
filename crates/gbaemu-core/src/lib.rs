@@ -19,7 +19,6 @@ pub const FRAME_CYCLES: u64 = 280_896; // 228 scanlines * 1232
 pub const SCANLINE_CYCLES: u64 = 1_232;
 pub const SCANLINES: u16 = 228;
 
-
 pub const SNAPSHOT_HEADER_SIZE: usize = 90;
 
 pub(crate) fn put_u16(out: &mut Vec<u8>, value: u16) {
@@ -145,9 +144,6 @@ impl Default for CoreConfig {
     }
 }
 
-/// CPU 狀態的 Rust 邊界；snapshot 之後用明確 little-endian 編碼。
-
-
 /// 一條 scanline 上可能命中的 OBJ（每條線只解析 OAM 一次）。
 #[derive(Clone, Copy)]
 struct LineSprite {
@@ -181,9 +177,8 @@ const SPRITE_SIZES: [[(u32, u32); 4]; 3] = [
 
 /// 收集 `y` 這條 scanline 上覆蓋到的 OBJ。
 ///
-/// 舊版 `sprite_pixel()` 每個 pixel 都掃 128 個 OAM entry（Pinball 這類
-/// 滿畫面 sprite 的遊戲要 ~20 ms/frame）；改成每條線只掃一次，pixel loop
-/// 只見幾個 candidate。
+/// 舊版逐 pixel 掃 128 個 OAM entry（Pinball 這類滿畫面 sprite 的遊戲要
+/// ~20 ms/frame）；改成每條線只掃一次，pixel loop 只見幾個 candidate。
 fn collect_line_sprites(bus: &Bus, y: u32, dispcnt: u16) -> Vec<LineSprite> {
     if dispcnt & 0x1000 == 0 {
         return Vec::new();
@@ -239,7 +234,12 @@ fn collect_line_sprites(bus: &Bus, y: u32, dispcnt: u16) -> Vec<LineSprite> {
             let read16 = |offset: usize| -> i32 {
                 i16::from_le_bytes([bus.oam[offset], bus.oam[offset + 1]]) as i32
             };
-            (read16(param), read16(param + 8), read16(param + 16), read16(param + 24))
+            (
+                read16(param),
+                read16(param + 8),
+                read16(param + 16),
+                read16(param + 24),
+            )
         } else {
             (0, 0, 0, 0)
         };
@@ -269,11 +269,6 @@ fn collect_line_sprites(bus: &Bus, y: u32, dispcnt: u16) -> Vec<LineSprite> {
     out
 }
 
-fn sprite_pixel(bus: &Bus, x: u32, y: u32, dispcnt: u16) -> Option<(u16, u16)> {
-    let sprites = collect_line_sprites(bus, y, dispcnt);
-    sprite_pixel_in(bus, x, y, dispcnt, &sprites)
-}
-
 /// 單一 OBJ 在 (x,y) 的顏色；透明 pixel 回 `None`。
 ///
 /// OBJ window sprite 同普通 sprite 用同一個 pixel 解碼，只係前者唔計
@@ -289,8 +284,16 @@ fn sprite_color_at(bus: &Bus, sprite: &LineSprite, obj_1d: bool, x: u32, y: u32)
     if sprite.affine {
         let disp_w = if sprite.double_size { w * 2 } else { w };
         let disp_h = if sprite.double_size { h * 2 } else { h };
-        let sx0 = if sprite.double_size { sprite.x - (w as i32) / 2 } else { sprite.x };
-        let sy0 = if sprite.double_size { sprite.y - (h as i32) / 2 } else { sprite.y };
+        let sx0 = if sprite.double_size {
+            sprite.x - (w as i32) / 2
+        } else {
+            sprite.x
+        };
+        let sy0 = if sprite.double_size {
+            sprite.y - (h as i32) / 2
+        } else {
+            sprite.y
+        };
         let cx = sx0 + disp_w as i32 / 2;
         let cy = sy0 + disp_h as i32 / 2;
         let dx = mx as i32 - cx;
@@ -331,7 +334,7 @@ fn sprite_color_at(bus: &Bus, sprite: &LineSprite, obj_1d: bool, x: u32, y: u32)
     } else {
         let address = 0x10000 + (tile_index & 0x3FF) * 32 + (py % 8) * 4 + (px % 8) / 2;
         let byte = bus.vram[address as usize];
-        ((byte >> (((px % 8) & 1) * 4)) & 0x0F) as u8
+        (byte >> (((px % 8) & 1) * 4)) & 0x0F
     };
     if color_index == 0 {
         return None;
@@ -387,7 +390,6 @@ fn obj_window_inside(bus: &Bus, x: u32, y: u32, dispcnt: u16, sprites: &[LineSpr
         .iter()
         .any(|sprite| sprite_color_at(bus, sprite, obj_1d, x, y).is_some())
 }
-
 
 fn io_u16(bus: &Bus, offset: usize) -> u16 {
     u16::from_le_bytes([bus.io[offset], bus.io[offset + 1]])
@@ -459,9 +461,17 @@ fn fade_rgb555(value: u16, amount: u16, fade_in: bool) -> u16 {
     let b = ((value >> 10) & 0x1F) as u32;
     let amount = amount as u32;
     let (r, g, b) = if fade_in {
-        ((r + amount).min(31), (g + amount).min(31), (b + amount).min(31))
+        (
+            (r + amount).min(31),
+            (g + amount).min(31),
+            (b + amount).min(31),
+        )
     } else {
-        (r.saturating_sub(amount), g.saturating_sub(amount), b.saturating_sub(amount))
+        (
+            r.saturating_sub(amount),
+            g.saturating_sub(amount),
+            b.saturating_sub(amount),
+        )
     };
     (r | (g << 5) | (b << 10)) as u16
 }
@@ -483,10 +493,15 @@ fn render_mode0(bus: &Bus, framebuffer: &mut [u8], y0: u32, y1: u32) {
     let windows_enabled = dispcnt & 0xE000 != 0;
     for y in y0..y1 {
         let mut line_sprites = collect_line_sprites(bus, y, dispcnt);
-        let window_sprites: Vec<LineSprite> = line_sprites.iter().copied().filter(|s| s.window).collect();
+        let window_sprites: Vec<LineSprite> =
+            line_sprites.iter().copied().filter(|s| s.window).collect();
         line_sprites.retain(|s| !s.window);
         for x in 0..240u32 {
-            let mask = if windows_enabled { window_mask(bus, x, y, dispcnt, &window_sprites) } else { 0x3F };
+            let mask = if windows_enabled {
+                window_mask(bus, x, y, dispcnt, &window_sprites)
+            } else {
+                0x3F
+            };
             let mut best_priority = 5u16;
             let mut best_order = 4u16;
             let mut best_color = backdrop;
@@ -547,7 +562,11 @@ fn render_mode0(bus: &Bus, framebuffer: &mut [u8], y0: u32, y1: u32) {
                 }
                 let cnt = io_u16(bus, 0x008 + bg as usize * 2);
                 let priority = cnt & 0x3;
-                let mosaic = if cnt & 0x40 != 0 { ((io_u16(bus, 0x4C) & 0xF) + 1) as u32 } else { 1 };
+                let mosaic = if cnt & 0x40 != 0 {
+                    ((io_u16(bus, 0x4C) & 0xF) + 1) as u32
+                } else {
+                    1
+                };
                 let mx = x - x % mosaic;
                 let my = y - y % mosaic;
                 let affine = (mode == 1 && bg == 2) || (mode == 2 && bg >= 2);
@@ -565,15 +584,24 @@ fn render_mode0(bus: &Bus, framebuffer: &mut [u8], y0: u32, y1: u32) {
                     let pc = read_s16(base + 4) as i64;
                     let pd = read_s16(base + 6) as i64;
                     let ref_x = i32::from_le_bytes([
-                        bus.io[base + 8], bus.io[base + 9], bus.io[base + 10], bus.io[base + 11],
+                        bus.io[base + 8],
+                        bus.io[base + 9],
+                        bus.io[base + 10],
+                        bus.io[base + 11],
                     ]) as i64;
                     let ref_y = i32::from_le_bytes([
-                        bus.io[base + 12], bus.io[base + 13], bus.io[base + 14], bus.io[base + 15],
+                        bus.io[base + 12],
+                        bus.io[base + 13],
+                        bus.io[base + 14],
+                        bus.io[base + 15],
                     ]) as i64;
                     let tex_x = (ref_x + mx as i64 * pa + my as i64 * pb) >> 8;
                     let tex_y = (ref_y + mx as i64 * pc + my as i64 * pd) >> 8;
                     let (sx, sy) = if wrap {
-                        (tex_x.rem_euclid(size as i64) as u32, tex_y.rem_euclid(size as i64) as u32)
+                        (
+                            tex_x.rem_euclid(size as i64) as u32,
+                            tex_y.rem_euclid(size as i64) as u32,
+                        )
                     } else {
                         if tex_x < 0 || tex_y < 0 || tex_x >= size as i64 || tex_y >= size as i64 {
                             continue;
@@ -582,11 +610,16 @@ fn render_mode0(bus: &Bus, framebuffer: &mut [u8], y0: u32, y1: u32) {
                     };
                     let map = screen_base as usize + ((sy / 8) * (size / 8) + (sx / 8)) as usize;
                     let tile = bus.vram[map] as usize;
-                    let color_index = bus.vram[char_base as usize + tile * 64 + ((sy % 8) * 8 + (sx % 8)) as usize] as usize;
+                    let color_index = bus.vram
+                        [char_base as usize + tile * 64 + ((sy % 8) * 8 + (sx % 8)) as usize]
+                        as usize;
                     if color_index == 0 {
                         continue;
                     }
-                    let color = u16::from_le_bytes([bus.palette[color_index * 2], bus.palette[color_index * 2 + 1]]);
+                    let color = u16::from_le_bytes([
+                        bus.palette[color_index * 2],
+                        bus.palette[color_index * 2 + 1],
+                    ]);
                     consider!(priority, bg, color, false);
                     continue;
                 }
@@ -611,16 +644,24 @@ fn render_mode0(bus: &Bus, framebuffer: &mut [u8], y0: u32, y1: u32) {
                 let mut py = sy % 8;
                 let tile_index = (tile & 0x3FF) as usize;
                 let color_index = if cnt & 0x0080 != 0 {
-                    if tile & 0x0400 != 0 { px = 7 - px; }
-                    if tile & 0x0800 != 0 { py = 7 - py; }
+                    if tile & 0x0400 != 0 {
+                        px = 7 - px;
+                    }
+                    if tile & 0x0800 != 0 {
+                        py = 7 - py;
+                    }
                     let address = char_base as usize + tile_index * 64 + (py * 8 + px) as usize;
                     bus.vram[address]
                 } else {
-                    if tile & 0x0400 != 0 { px = 7 - px; }
-                    if tile & 0x0800 != 0 { py = 7 - py; }
+                    if tile & 0x0400 != 0 {
+                        px = 7 - px;
+                    }
+                    if tile & 0x0800 != 0 {
+                        py = 7 - py;
+                    }
                     let address = char_base as usize + tile_index * 32 + (py * 4 + px / 2) as usize;
                     let byte = bus.vram[address];
-                    ((byte >> ((px & 1) * 4)) & 0x0F) as u8
+                    (byte >> ((px & 1) * 4)) & 0x0F
                 };
                 if color_index == 0 {
                     continue;
@@ -630,7 +671,10 @@ fn render_mode0(bus: &Bus, framebuffer: &mut [u8], y0: u32, y1: u32) {
                 } else {
                     (((tile >> 12) & 0xF) as usize) * 16 + color_index as usize
                 };
-                let color = u16::from_le_bytes([bus.palette[palette_index * 2], bus.palette[palette_index * 2 + 1]]);
+                let color = u16::from_le_bytes([
+                    bus.palette[palette_index * 2],
+                    bus.palette[palette_index * 2 + 1],
+                ]);
                 consider!(priority, bg, color, false);
             }
             if mask & 0x10 != 0 {
@@ -640,12 +684,24 @@ fn render_mode0(bus: &Bus, framebuffer: &mut [u8], y0: u32, y1: u32) {
                     consider_obj!(sprite_priority, sprite_color);
                 }
             }
-            let mut value = if best_priority == 5 { backdrop } else { best_color };
+            let mut value = if best_priority == 5 {
+                backdrop
+            } else {
+                best_color
+            };
             if mask & 0x20 != 0 && best_priority != 5 {
-                let target = if best_sprite { 0x10 } else { 1u16 << best_order };
+                let target = if best_sprite {
+                    0x10
+                } else {
+                    1u16 << best_order
+                };
                 if effect == 1 && blend_control & target != 0 {
                     if second_priority != 5 {
-                        let second_target = if second_sprite { 0x10 } else { 1u16 << second_order };
+                        let second_target = if second_sprite {
+                            0x10
+                        } else {
+                            1u16 << second_order
+                        };
                         if second_targets & second_target != 0 {
                             value = mix_rgb555(second_color, value, eva, evb);
                         } else if second_targets & 0x20 != 0 {
@@ -696,8 +752,14 @@ pub enum BootMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreError {
-    RomTooSmall { size: usize },
-    BadHeader { offset: usize, expected: u8, actual: u8 },
+    RomTooSmall {
+        size: usize,
+    },
+    BadHeader {
+        offset: usize,
+        expected: u8,
+        actual: u8,
+    },
     Bus(BusError),
     Cpu(CpuError),
     SnapshotCorrupt(String),
@@ -873,7 +935,8 @@ impl Core {
             } else {
                 Vec::new()
             };
-            let window_sprites: Vec<LineSprite> = line_sprites.iter().copied().filter(|s| s.window).collect();
+            let window_sprites: Vec<LineSprite> =
+                line_sprites.iter().copied().filter(|s| s.window).collect();
             line_sprites.retain(|s| !s.window);
             for x in 0..240u32 {
                 let mask = if windows_enabled {
@@ -919,7 +982,9 @@ impl Core {
                     (Some((priority, color)), Some(bg)) if priority <= bg_priority => {
                         (color, obj_target, Some(bg), bg_target)
                     }
-                    (Some((_priority, color)), Some(bg)) => (bg, bg_target, Some(color), obj_target),
+                    (Some((_priority, color)), Some(bg)) => {
+                        (bg, bg_target, Some(color), obj_target)
+                    }
                     (Some((_priority, color)), None) => (color, obj_target, None, 0),
                     (None, Some(bg)) => (bg, bg_target, None, 0),
                     (None, None) => (backdrop, 0, None, 0),
@@ -1039,11 +1104,15 @@ impl Core {
     /// 還原 `save_state()` 產生的 snapshot。
     pub fn load_state(&mut self, data: &[u8]) -> Result<(), CoreError> {
         if data.len() < SNAPSHOT_HEADER_SIZE || &data[0..4] != b"GEMU" {
-            return Err(CoreError::SnapshotCorrupt("header magic／長度不符".to_string()));
+            return Err(CoreError::SnapshotCorrupt(
+                "header magic／長度不符".to_string(),
+            ));
         }
         let version = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
         if version != 1 {
-            return Err(CoreError::SnapshotCorrupt(format!("不支援的 snapshot version {version}")));
+            return Err(CoreError::SnapshotCorrupt(format!(
+                "不支援的 snapshot version {version}"
+            )));
         }
         let payload_len = u64::from_le_bytes([
             data[78], data[79], data[80], data[81], data[82], data[83], data[84], data[85],
@@ -1054,24 +1123,26 @@ impl Core {
         }
         let expected_crc = u32::from_le_bytes([data[86], data[87], data[88], data[89]]);
         if crc32(payload) != expected_crc {
-            return Err(CoreError::SnapshotCorrupt("payload CRC-32 不符".to_string()));
+            return Err(CoreError::SnapshotCorrupt(
+                "payload CRC-32 不符".to_string(),
+            ));
         }
 
         let mut sections: [Option<&[u8]>; 9] = [None; 9];
         let mut offset = 0usize;
         while offset < payload.len() {
-            let header = payload.get(offset..offset + 12).ok_or_else(|| {
-                CoreError::SnapshotCorrupt("section header 被截斷".to_string())
-            })?;
+            let header = payload
+                .get(offset..offset + 12)
+                .ok_or_else(|| CoreError::SnapshotCorrupt("section header 被截斷".to_string()))?;
             let id = &header[0..4];
             let length = u64::from_le_bytes([
-                header[4], header[5], header[6], header[7],
-                header[8], header[9], header[10], header[11],
+                header[4], header[5], header[6], header[7], header[8], header[9], header[10],
+                header[11],
             ]) as usize;
             offset += 12;
-            let body = payload.get(offset..offset + length).ok_or_else(|| {
-                CoreError::SnapshotCorrupt("section body 被截斷".to_string())
-            })?;
+            let body = payload
+                .get(offset..offset + length)
+                .ok_or_else(|| CoreError::SnapshotCorrupt("section body 被截斷".to_string()))?;
             offset += length;
             let slot = match id {
                 b"CPU\0" => 0,
@@ -1098,11 +1169,22 @@ impl Core {
         let _crt = sections[7].ok_or_else(|| bad("CRT"))?;
         let sch = sections[8].ok_or_else(|| bad("SCH"))?;
 
-        self.cpu.restore_section(cpu).map_err(CoreError::SnapshotCorrupt)?;
-        self.bus.restore_section(bus).map_err(CoreError::SnapshotCorrupt)?;
-        self.bus.ppu.restore_section(ppu).map_err(CoreError::SnapshotCorrupt)?;
-        self.bus.restore_dma(dma).map_err(CoreError::SnapshotCorrupt)?;
-        self.bus.restore_timers(timers).map_err(CoreError::SnapshotCorrupt)?;
+        self.cpu
+            .restore_section(cpu)
+            .map_err(CoreError::SnapshotCorrupt)?;
+        self.bus
+            .restore_section(bus)
+            .map_err(CoreError::SnapshotCorrupt)?;
+        self.bus
+            .ppu
+            .restore_section(ppu)
+            .map_err(CoreError::SnapshotCorrupt)?;
+        self.bus
+            .restore_dma(dma)
+            .map_err(CoreError::SnapshotCorrupt)?;
+        self.bus
+            .restore_timers(timers)
+            .map_err(CoreError::SnapshotCorrupt)?;
 
         let mut reader = SnapshotReader::new(irq);
         self.bus.ime = reader.u32().ok_or_else(|| bad("IRQ"))? != 0;

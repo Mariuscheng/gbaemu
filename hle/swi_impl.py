@@ -60,10 +60,6 @@ def _flush16(bus, dest: int, data: bytes) -> None:
         bus.write16((dest + len(data) - 1) & 0xFFFFFFFF, data[-1])
 
 
-def _read_bytes(bus, address: int, length: int) -> bytes:
-    return bytes(bus.read8((address + index) & 0xFFFFFFFF) for index in range(length))
-
-
 # ---------------------------------------------------------------------------
 # SWI handlers
 # ---------------------------------------------------------------------------

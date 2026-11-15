@@ -22,6 +22,168 @@ CPU／bus／PPU／timing 熱路徑將由 Rust core 實作，透過 PyO3 只在 f
 5. **邊界才複製資料**：framebuffer、PCM、event ring 在 frame 邊界一次取出，
    避免逐 pixel／逐事件 Python 物件配置。
 
+## Rust 程式碼慣例（人類可維護性）
+
+這一節是給「下一個維護者」看的，不是 Rust 語言教學。目標是讓我們在讀一個
+function 時，可以快速回答三個問題：
+
+1. 誰擁有這份資料？
+2. 什麼時候可以可變借用？
+3. cycle／side effect 在哪裡發生？
+
+### 1. 所有權：單一 owner，用 `&mut` 傳遞
+
+Rust core 的資料流是 **`Core` 擁有 `Bus` 和 `Cpu`，每一步把 `&mut Bus` 借給
+CPU**：
+
+```rust
+pub struct Core {
+    pub bus: Bus,
+    pub cpu: Cpu,
+}
+
+let cost = self.cpu.step(&mut self.bus)?;
+```
+
+規則：
+
+- 預設用 owned field；不要在 struct 內放 `Rc<RefCell<T>>` 來回避 borrow checker。
+- 需要可變存取就傳 `&mut T`；只需要讀就傳 `&T`。
+- 需要「多個獨立 emulator」就開多個 `Core`，唔好共享同一個 `Bus`。
+- callback／debug hook 需要喺 step 中途存取 bus，優先用 event queue，step 完再處理，
+  唔好持有 `RefCell` borrow 跨越 CPU step。
+- `Rc<RefCell<Bus>>` 只在**真係有多個 owner、需要 interior mutability** 時才考慮；
+  它會帶來 runtime borrow check、重入 panic、`!Send`（影響 PyO3／thread）同熱路徑成本。
+- 真係要跨 thread 共享一個 core，才考慮 `Arc<Mutex<Bus>>`；但 RL 應該用獨立 core／
+  process，唔好靠 lock 共享。
+
+所有權決策表：
+
+| 情境 | 建議 |
+|---|---|
+| 單一 emulator 的 CPU／PPU／DMA | `Core` 擁有，傳 `&mut Bus` |
+| 唯讀 debug／render 查詢 | `&Bus` |
+| 多個 worker 各自模擬 | 每個 worker 一個 `Core` |
+| step 中的 callback 要記錄事件 | queue 起，step 完 drain |
+| 真共享可變狀態 | 先重構 ownership；最後才考慮 `RefCell`／`Mutex` |
+
+### 2. 公開邊界最小化
+
+- `pub` 只留給三種東西：PyO3 會呼叫的 API、跨 crate 的型別、公開的穩定介面。
+- 同 crate 其他 module 用 `pub(crate)`；module 內部用 private。
+- `lib.rs` 只做 re-export，唔好把內部實作細節變成公開 API。
+- 新增 `pub` 前先問：Python 層需不需要？測試需不需要？如果只係同一個 module 用，
+  就唔好 `pub`。
+- snapshot／state struct 的欄位順序係格式的一部分；唔好為方便而隨便加減欄位。
+
+### 3. 命名跟 Rust 慣例，硬件縮寫例外
+
+- function／variable／module：`snake_case`
+- type／trait／enum：`CamelCase`
+- constant／static：`SCREAMING_SNAKE_CASE`
+- boolean：`is_*`、`has_*`、`should_*`、`can_*`
+- 轉換：`as_*`（便宜、borrowed）、`to_*`（可能配置）、`into_*`（consuming）
+- 硬件慣用縮寫可以保留：`pc`、`cpsr`、`spsr`、`io`、`dma`、`irq`、`hle`、`swi`、
+  `ppu`、`vram`、`oam`、`ewram`、`iwram`。除此以外唔好用無意義縮寫。
+- function 用動詞開頭：`step_*`、`read_*`、`write_*`、`tick_*`、`render_*`、
+  `snapshot_*`、`restore_*`。
+
+### 4. 數字、寬度與硬體語意要寫清楚
+
+- 優先用固定寬度：`u8`／`u16`／`u32`／`i32`／`u64`；唔好靠 `usize` 表達硬件寬度。
+- wrapping 語意要明寫：`wrapping_add`／`wrapping_sub`／`wrapping_mul`；唔好靠
+  debug／release 行為差異。
+- mask 用有名 constant 或清楚的 bit 表達式；避免魔術數字重複出現。
+- 每個硬件 quirk 的註解要指向來源，例如：
+
+  ```rust
+  // GBATEK: GBA Memory Map - VRAM 128 KiB 鏡像
+  ```
+
+- 唔好無理由 `as` 轉換；在 boundary 一次轉清楚，內部保持同一種寬度。
+- 可以用 `debug_assert!` 檢查不變量（例如 count > 0、address 對齊），但 production
+  行為唔應該依賴 `debug_assert!`。
+
+### 5. 錯誤處理：production 不 panic
+
+- 用 `Result<T, CpuError>`／`Result<T, BusError>`，唔好用 `panic!` 做正常錯誤路徑。
+- 唔好隨意 `unwrap()`／`expect()`；只有真正 invariant 已證明、或者測試才用。
+- `unreachable!()` 只限 decode match 已經窮盡所有可能；如果輸入可以來自 ROM／
+  snapshot，應該回傳 error。
+- 用 `?` 傳播錯誤；需要加 context 時在 boundary 轉換成 `CoreError`。
+- `let _ = ...` 只可以用在**故意忽略**的地方（例如 `let _ = obj_1d;` 的未使用欄位）；
+  唔好用它吞掉 `Result`。
+
+### 6. 熱路徑：不要為咗「靚」而犧牲可預測性
+
+- 每個 instruction 的路徑內唔好 allocate；需要 buffer 就用 `Vec::with_capacity` 或
+  重用既有 buffer。
+- 大型資料（ROM、VRAM、framebuffer、PCM）用 slice／borrow 傳遞，唔好 clone。
+- `#[inline]` 只加在**量測過**、真的很小的 helper；唔好全檔加。
+- 將「decode」「execute」「cycle accounting」分開；cycle 只在一個地方加總。
+- 改熱路徑前先用 `tools/bench_native.py` 或 `tools/bench.py` 量 baseline，改完再量。
+
+### 7. function 大小與註解
+
+- 一個 function 只負責一個硬件行為；太長的 decode 可以拆成 `step_arm`／
+  `step_thumb`／`*_cycles`。
+- 早 return 取代深層 nesting。
+- 註解解釋 **why**（硬件 quirk、歷史原因、mGBA 對照），唔好逐行解釋 what。
+- 唔好留大段 commented-out code；git 已經有歷史，直接刪。
+- `TODO` 要寫清楚原因和後續，例如 `// TODO(timing): ...`；唔好寫無主的 `TODO`。
+- `pub` item 用 `///` 文件註解；內部重要 function 最起碼寫一段 `//` 說明。
+
+### 8. `unsafe` 與 FFI
+
+- 預設不用 `unsafe`；PyO3 邊界已經由 `gbaemu-python` 隔開。
+- 真係需要 `unsafe` 時：
+  - 範圍越小越好；
+  - 一定要有 `// SAFETY:` 註解說明為何成立；
+  - 唔好同時做 aliasing mutable reference；
+  - 唔好為咗避 borrow checker 而用 raw pointer。
+- PyO3 的 `#[pyclass]`／`#[pymethods]` 係邊界層，唔好把 Rust 內部狀態直接暴露成
+  Python mutable object。
+
+### 9. 測試與驗收
+
+- 每個新指令／I/O 行為最起碼有一個 table-driven unit test；硬件行為用 test ROM／
+  suite 做 integration。
+- 確定性測試用 state hash；native 改動要和 Python reference 對照。
+- 修 bug 先寫 failing test，再修；唔好為咗令 test 過而放寬 assert。
+- 提交前最起碼跑：
+
+  ```text
+  cargo fmt --check
+  cargo check --manifest-path crates/gbaemu-core/Cargo.toml
+  cargo test  --manifest-path crates/gbaemu-core/Cargo.toml
+  cargo clippy --manifest-path crates/gbaemu-core/Cargo.toml -- -D warnings
+  ```
+
+  公開 repo 冇 tests 時，`cargo test` 會係 0 tests；本機有 tests backup 時要放回去跑。
+
+### 10. 格式、import 與相依
+
+- 用 `cargo fmt` 的預設格式；唔好手動排版對齊。
+- import 分三組：`std`、external crate、`crate::`；每組之間空一行。
+- 新 dependency 要說明理由、授權和 build 影響；核心 crate 盡量保持零額外 dependency。
+- 唔好為咗一個小 helper 引入新 crate。
+
+### 11. API／snapshot 相容性
+
+- PyO3 的 method 名就係 Python API；rename 要當 breaking change 處理。
+- snapshot 的 magic／version／field layout 唔好靜默改；要改就升 version，並保留
+  清楚的 migration note。
+- Python reference 仍然係 oracle；Rust 改動唔應該順便改 Python 語意來遷就。
+
+### PR 前快速檢查
+
+- [ ] 新 function 是否真的需要 `pub`？
+- [ ] 有沒有 `Rc<RefCell<_>>`、無必要的 `clone()`、或跨 step 的 borrow？
+- [ ] 有沒有 `unwrap()`／`expect()`／`panic!` 在 production 路徑？
+- [ ] 新硬體行為有沒有 GBATEK／mGBA 註解和測試？
+- [ ] `cargo fmt`、`cargo check`、`cargo clippy -D warnings` 是否乾淨？
+- [ ] 改動有沒有影響 snapshot／Python API？
+
 ## 加速約束（Rust 方向）
 
 詳細規格見 [`NATIVE_CORE.md`](NATIVE_CORE.md)。目前 production 方向是
@@ -415,7 +577,7 @@ Cython 版模組必須產生相同 payload layout，並通過 .py fallback 的�
   action（buttons／multi_binary／discrete）、frame skip、truncation。
 - `rl/wrappers.py::GbaApp`：PyBoy 風格 `tick()`／`stop()`／`button()`／
   `screen.ndarray`，失敗時 headless fallback。
-- 權威型別在 `api_types.py`；`rl/spaces.py` 只做匯出，避免兩份定義漂移。
+- 權威型別在 `api_types.py`；`rl/__init__.py` 只做匯出，避免兩份定義漂移。
 - RL 的 scale-out（process pool）在 Python 層；每個 process 一個 Emulator，
   編譯模組內可 release GIL。
 

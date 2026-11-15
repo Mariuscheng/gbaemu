@@ -545,7 +545,6 @@ Phase 1 的「每指令 1 cycle」是暫行近似；Phase 2 必須換成 §3.6.3
     bios_read_protect.py   # BIOS 讀取保護近似
   rl/
     env.py
-    spaces.py
     wrappers.py
   state/
     snapshot.py        # SnapshotHeader 版面配置與驗證

@@ -225,7 +225,8 @@ impl Sound {
             }
             let (left, right) = self.mix(io);
             if self.debug && self.debug_log.len() < 4_000_000 {
-                self.debug_log.push((self.samples, self.ds_a, self.ds_b, left));
+                self.debug_log
+                    .push((self.samples, self.ds_a, self.ds_b, left));
             }
             self.samples += 1;
             pcm.extend_from_slice(&left.to_le_bytes());
@@ -341,7 +342,7 @@ impl Sound {
                 } else {
                     freq + delta
                 };
-                if next > 2047 || next < 0 {
+                if !(0..=2047).contains(&next) {
                     self.ch1.enabled = false;
                 }
             }
@@ -394,7 +395,7 @@ impl Sound {
             1 => (1, 2),
             _ => (1, 1),
         };
-        let master_right = (((soundcnt_l >> 0) & 7) + 1) as i32;
+        let master_right = ((soundcnt_l & 7) + 1) as i32;
         let master_left = (((soundcnt_l >> 4) & 7) + 1) as i32;
         let enable_right = ((soundcnt_l >> 8) & 0xF) as i32;
         let enable_left = ((soundcnt_l >> 12) & 0xF) as i32;
@@ -455,7 +456,10 @@ impl Sound {
             return (left, right);
         }
         let step = 40i32 << (9 - resolution);
-        (Self::pwm_quantize(left, step), Self::pwm_quantize(right, step))
+        (
+            Self::pwm_quantize(left, step),
+            Self::pwm_quantize(right, step),
+        )
     }
 
     /// 將 sample 量化到 PWM 解析度（truncate toward zero）；只用喺
@@ -503,22 +507,22 @@ impl Sound {
     }
 
     /// Timer 溢位時推進 DMA Sound 取樣（SOUNDCNT_H bit10/14 選擇 timer 0/1）。
-    pub fn timer_overflow(&mut self, io: &[u8], timer: usize, fifo_a: &mut Vec<u8>, fifo_b: &mut Vec<u8>) {
+    pub fn timer_overflow(
+        &mut self,
+        io: &[u8],
+        timer: usize,
+        fifo_a: &mut Vec<u8>,
+        fifo_b: &mut Vec<u8>,
+    ) {
         if !Self::master(io) {
             return;
         }
         let control = Self::reg16(io, 0x82);
-        let mut a = false;
-        let mut b = false;
-        if timer == 0 {
-            a = control & 0x0400 == 0;
-            b = control & 0x4000 == 0;
-        } else if timer == 1 {
-            a = control & 0x0400 != 0;
-            b = control & 0x4000 != 0;
-        } else {
-            return;
-        }
+        let (a, b) = match timer {
+            0 => (control & 0x0400 == 0, control & 0x4000 == 0),
+            1 => (control & 0x0400 != 0, control & 0x4000 != 0),
+            _ => return,
+        };
         if a {
             if let Some(byte) = fifo_a.first().copied() {
                 fifo_a.remove(0);

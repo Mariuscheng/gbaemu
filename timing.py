@@ -59,7 +59,12 @@ class ScheduledEvent:
 
 
 class Scheduler:
-    """單一、可重現的事件佇列。"""
+    """單一、可重現的事件佇列。
+
+    目前 ``Emulator`` 由 PPU／DMA 直接 tick，未使用呢個 scheduler；保留係
+    因為 SPEC §5.6 的內部型別契約同 ``tests/gbaemu/test_timing_events.py``
+    仍然覆蓋它。新功能唔應該再引入第二套排程器。
+    """
 
     def __init__(self, cycle: int = 0) -> None:
         if cycle < 0:

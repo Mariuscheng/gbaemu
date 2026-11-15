@@ -78,7 +78,6 @@ class NativeEmulator:
         self.video = _NativeVideo(self)
         self.audio = _NativeAudio(self)
         self._core.set_sound_enabled(self._config.audio is AudioMode.BUFFERED)
-        self._paused = False
         self._closed = False
 
     @classmethod
@@ -355,7 +354,7 @@ class NativeEmulator:
         )
 
     def pause(self) -> None:
-        self._paused = True
+        """目前係 no-op；保留 API 給呼叫端（停止推進請停止呼叫 step_*）。"""
 
     def cartridge_flush_to_disk(self) -> None:
         """把備份記憶體原子寫回 ``<rom stem>.sav``（規格 5.7：不自動寫回）。"""

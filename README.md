@@ -280,7 +280,7 @@ cargo test --manifest-path crates/gbaemu-core/Cargo.toml
 - Package 形式與安裝：[`docs/guides/PACKAGING.md`](docs/guides/PACKAGING.md)
 - Native 加速設計：[`docs/architecture/NATIVE_CORE.md`](docs/architecture/NATIVE_CORE.md)
 - 效能分析與加速路線：[`docs/architecture/PERFORMANCE.md`](docs/architecture/PERFORMANCE.md)
-- 架構與資料流：[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md)
+- 架構、資料流與 Rust 程式碼慣例：[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md)
 - GBATEK 對照與實作狀態：[`docs/spec/GBATEK_INDEX.md`](docs/spec/GBATEK_INDEX.md)
 - 開發／硬體驗證流程：[`docs/guides/DEVELOPMENT.md`](docs/guides/DEVELOPMENT.md)
 - 逆向工程實務與案例：[`docs/guides/REVERSE_ENGINEERING.md`](docs/guides/REVERSE_ENGINEERING.md)

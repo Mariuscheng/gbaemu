@@ -64,13 +64,9 @@ from .state.snapshot import (
     require_sections,
     unpack_sections,
 )
-from .timing import Scheduler
 from .video.framebuffer import HEIGHT, WIDTH, Framebuffer
 
 logger = get_logger("emulator")
-
-_PHASE1 = "step_cycles() 於 Phase 1 實作（ARM/THUMB 指令執行）"
-_PHASE3 = "snapshot payload 於 Phase 3 實作"
 
 
 class Emulator:
@@ -113,7 +109,6 @@ class Emulator:
         )
         # TIMED／TRACE 用 mGBA 式 active-region accounting（FUNCTIONAL 保持近似）。
         self._cpu.bus.mgba_timing = config.timing is not TimingMode.FUNCTIONAL
-        self._scheduler = Scheduler()
         self._breakpoints = BreakpointTable()
         self._swi_table = SwiTable(
             strict=config.hle_strict, handlers=build_handlers(self._cpu)
@@ -124,8 +119,6 @@ class Emulator:
         self._bus.dma.functional = config.timing is TimingMode.FUNCTIONAL
         self._rng = random.Random(config.seed)
 
-        self._frame_index = 0
-        self._paused = False
         self._closed = False
 
         # 對外 view / port。
@@ -156,7 +149,6 @@ class Emulator:
         self._ensure_open()
         self._rng.seed(self._config.seed if seed is None else seed)
         self.input.clear()
-        self._paused = False
         self._boot()
 
     def step_cycles(self, cycles: int) -> StepResult:
@@ -392,7 +384,7 @@ class Emulator:
         )
 
     def pause(self) -> None:
-        self._paused = True
+        """目前係 no-op；保留 API 給呼叫端（停止推進請停止呼叫 step_*）。"""
 
     def close(self) -> None:
         self._closed = True
@@ -553,10 +545,8 @@ class Emulator:
     def _boot(self) -> None:
         self._bus.reset()
         self.events.clear()
-        self._scheduler = Scheduler()
         self._framebuffer.clear()
         self._cpu.reset()
-        self._frame_index = 0
         logger.debug(
             "boot mode=%s rom=%s", self._config.boot_mode.value, self._rom_path
         )

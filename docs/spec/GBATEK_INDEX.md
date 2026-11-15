@@ -44,7 +44,7 @@
 
 | 項目 | 模組 | 規格 | 測試 |
 |---|---|---|---|
-| `GBAEnv`、observation／action／frame skip／truncation | `rl/env.py`、`rl/spaces.py` | §5.8、§7 | `tests/gbaemu/test_rl.py` |
+| `GBAEnv`、observation／action／frame skip／truncation | `rl/env.py` | §5.8、§7 | `tests/gbaemu/test_rl.py` |
 | PyBoy 風格 `GbaApp` facade | `rl/wrappers.py`、`main.py` | §6 使用方式 | 同上；`main.py` smoke |
 | 公共型別（唯一權威） | `api_types.py` | §5 | `test_api_types.py` |
 | snapshot／branching | `state/snapshot.py`、`emulator.py` | §5.7、§7.4 | `test_snapshot*.py` |

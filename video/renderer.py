@@ -151,7 +151,6 @@ class _RenderState:
         "obj_1d",
         "sprite_color",
         "sprite_priority",
-        "sprite_index",
     )
 
 
@@ -481,7 +480,6 @@ def _build_sprite_buffer(state: _RenderState) -> None:
                 color[index] = value
     state.sprite_color = color
     state.sprite_priority = priority
-    state.sprite_index = order
 
 
 def _sprite_pixel(state: _RenderState, sprite: _Sprite, x: int, y: int):
@@ -531,27 +529,6 @@ def _sprite_pixel(state: _RenderState, sprite: _Sprite, x: int, y: int):
     byte = vram[address]
     value = (byte >> (((px % 8) & 1) * 4)) & 0x0F
     return value or None
-
-
-def _pick_sprite(state: _RenderState, x: int, y: int):
-    best_priority = 5
-    best_index = 256
-    best_color = 0
-    for sprite in state.sprites:
-        value = _sprite_pixel(state, sprite, x, y)
-        if value is None:
-            continue
-        if (sprite.priority, sprite.index) >= (best_priority, best_index):
-            continue
-        best_priority = sprite.priority
-        best_index = sprite.index
-        if sprite.color_256:
-            best_color = state.obj_palette[value]
-        else:
-            best_color = state.obj_palette[sprite.palette * 16 + value]
-    if best_index == 256:
-        return None
-    return best_priority, best_index, best_color
 
 
 def _window_inside(h: int, v: int, x: int, y: int) -> bool:

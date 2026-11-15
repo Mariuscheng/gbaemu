@@ -48,14 +48,10 @@ fn sintab(index: u32) -> i32 {
 fn q8(value: i32) -> i32 {
     let quotient = value.div_euclid(256);
     let remainder = value.rem_euclid(256);
-    if remainder > 128 {
+    if remainder > 128 || (remainder == 128 && quotient % 2 != 0) {
         quotient + 1
-    } else if remainder < 128 {
-        quotient
-    } else if quotient % 2 == 0 {
-        quotient
     } else {
-        quotient + 1
+        quotient
     }
 }
 
@@ -63,16 +59,19 @@ fn q8(value: i32) -> i32 {
 /// 回傳 (r0 結果, r1 中間值, r3 多項式值)；suite 會逐項檢查。
 fn biostan_parts(value: u32) -> (u32, u32, u32) {
     let r0 = value as i32;
-    let mut r1 = (r0.wrapping_mul(r0) as i32) >> 14;
+    let mut r1 = (r0.wrapping_mul(r0)) >> 14;
     r1 = r1.wrapping_neg();
     let mut r3 = 0xA9i32;
     for add in [0x390i32, 0x91C, 0xFB6, 0x16AA, 0x2081, 0x3651, 0xA2F9] {
-        r3 = ((r3.wrapping_mul(r1) as i32) >> 14).wrapping_add(add);
+        r3 = ((r3.wrapping_mul(r1)) >> 14).wrapping_add(add);
     }
-    let result = ((r3.wrapping_mul(r0) as i32) >> 16) as u32;
+    let result = ((r3.wrapping_mul(r0)) >> 16) as u32;
     (result, r1 as u32, r3 as u32)
 }
 
+/// 單元測試用：BIOS SWI 0x09 的 r0；production 直接叫 `biostan_parts`。
+#[cfg(test)]
+#[allow(dead_code)]
 fn biostan(value: u32) -> u32 {
     biostan_parts(value).0
 }
@@ -126,6 +125,9 @@ fn biosatan2_parts(x: u32, y: u32) -> (u32, u32) {
     ((0xC000u32).wrapping_sub(atan), r1)
 }
 
+/// 單元測試用：BIOS SWI 0x0A 的 r0；production 直接叫 `biosatan2_parts`。
+#[cfg(test)]
+#[allow(dead_code)]
 fn biosatan2(x: u32, y: u32) -> u32 {
     biosatan2_parts(x, y).0
 }
@@ -256,7 +258,11 @@ impl Cpu {
         if Self::is_user_mode(mode) {
             return self.regs[reg];
         }
-        if reg == 13 { self.usr_sp } else { self.usr_lr }
+        if reg == 13 {
+            self.usr_sp
+        } else {
+            self.usr_lr
+        }
     }
 
     fn user_set(&mut self, reg: usize, value: u32) {
@@ -412,7 +418,14 @@ impl Cpu {
                 if amount < 32 {
                     (value >> amount, ((value >> (amount - 1)) & 1) != 0)
                 } else {
-                    (0, if amount == 32 { value >> 31 != 0 } else { false })
+                    (
+                        0,
+                        if amount == 32 {
+                            value >> 31 != 0
+                        } else {
+                            false
+                        },
+                    )
                 }
             }
             2 => {
@@ -426,7 +439,11 @@ impl Cpu {
                     )
                 } else {
                     (
-                        if value & 0x8000_0000 != 0 { 0xFFFF_FFFF } else { 0 },
+                        if value & 0x8000_0000 != 0 {
+                            0xFFFF_FFFF
+                        } else {
+                            0
+                        },
                         value >> 31 != 0,
                     )
                 }
@@ -603,7 +620,11 @@ impl Cpu {
     }
 
     fn bubble_cycles(&self, bus: &Bus, pc: u32, width: u32) -> u32 {
-        if bus.functional { 1 } else { bus.access_cost(pc, width, true) }
+        if bus.functional {
+            1
+        } else {
+            bus.access_cost(pc, width, true)
+        }
     }
 
     fn step_arm(&mut self, bus: &mut Bus, pc: u32) -> Result<u32, CpuError> {
@@ -611,7 +632,11 @@ impl Cpu {
         self.regs[15] = pc.wrapping_add(8);
         let cond = instr >> 28;
         if cond == 0xF {
-            return Err(CpuError::Unsupported { pc, opcode: instr, thumb: false });
+            return Err(CpuError::Unsupported {
+                pc,
+                opcode: instr,
+                thumb: false,
+            });
         }
         if !self.condition_ok(cond) {
             self.regs[15] = pc.wrapping_add(4);
@@ -681,7 +706,11 @@ impl Cpu {
         // MRS / MSR（必須在 data processing 之前：TST/CMP 的 S=0 編碼與此重疊）
         if instr & 0x0FFF_0FFF == 0x010F_0000 || instr & 0x0FFF_0FFF == 0x014F_0000 {
             let rd = ((instr >> 12) & 0xF) as usize;
-            self.regs[rd] = if instr & (1 << 22) != 0 { self.spsr } else { self.cpsr };
+            self.regs[rd] = if instr & (1 << 22) != 0 {
+                self.spsr
+            } else {
+                self.cpsr
+            };
             self.regs[15] = pc.wrapping_add(4);
             self.cycles += 1;
             return Ok(1);
@@ -690,7 +719,11 @@ impl Cpu {
             let value = if instr & (1 << 25) != 0 {
                 let imm = instr & 0xFF;
                 let rot = ((instr >> 8) & 0xF) * 2;
-                if rot == 0 { imm } else { imm.rotate_right(rot) }
+                if rot == 0 {
+                    imm
+                } else {
+                    imm.rotate_right(rot)
+                }
             } else {
                 self.regs[(instr & 0xF) as usize]
             };
@@ -762,29 +795,73 @@ impl Cpu {
             } else {
                 self.regs[rn]
             };
-            let mut result = 0u32;
+            let result: u32;
             let mut write = true;
             let mut logical = false;
             match op {
-                0x0 => { result = a & op2; logical = true; }
-                0x1 => { result = a ^ op2; logical = true; }
-                0x2 => { result = a.wrapping_sub(op2); }
-                0x3 => { result = op2.wrapping_sub(a); }
-                0x4 => { result = a.wrapping_add(op2); }
-                0x5 => { result = a.wrapping_add(op2).wrapping_add(u32::from(carry_in)); }
-                0x6 => { result = a.wrapping_sub(op2).wrapping_sub(u32::from(!carry_in)); }
-                0x7 => { result = op2.wrapping_sub(a).wrapping_sub(u32::from(!carry_in)); }
-                0x8 => { result = a & op2; write = false; logical = true; }
-                0x9 => { result = a ^ op2; write = false; logical = true; }
-                0xA => { result = a.wrapping_sub(op2); write = false; }
-                0xB => { result = a.wrapping_add(op2); write = false; }
-                0xC => { result = a | op2; logical = true; }
-                0xD => { result = op2; logical = true; }
-                0xE => { result = a & !op2; logical = true; }
-                0xF => { result = !op2; logical = true; }
+                0x0 => {
+                    result = a & op2;
+                    logical = true;
+                }
+                0x1 => {
+                    result = a ^ op2;
+                    logical = true;
+                }
+                0x2 => {
+                    result = a.wrapping_sub(op2);
+                }
+                0x3 => {
+                    result = op2.wrapping_sub(a);
+                }
+                0x4 => {
+                    result = a.wrapping_add(op2);
+                }
+                0x5 => {
+                    result = a.wrapping_add(op2).wrapping_add(u32::from(carry_in));
+                }
+                0x6 => {
+                    result = a.wrapping_sub(op2).wrapping_sub(u32::from(!carry_in));
+                }
+                0x7 => {
+                    result = op2.wrapping_sub(a).wrapping_sub(u32::from(!carry_in));
+                }
+                0x8 => {
+                    result = a & op2;
+                    write = false;
+                    logical = true;
+                }
+                0x9 => {
+                    result = a ^ op2;
+                    write = false;
+                    logical = true;
+                }
+                0xA => {
+                    result = a.wrapping_sub(op2);
+                    write = false;
+                }
+                0xB => {
+                    result = a.wrapping_add(op2);
+                    write = false;
+                }
+                0xC => {
+                    result = a | op2;
+                    logical = true;
+                }
+                0xD => {
+                    result = op2;
+                    logical = true;
+                }
+                0xE => {
+                    result = a & !op2;
+                    logical = true;
+                }
+                0xF => {
+                    result = !op2;
+                    logical = true;
+                }
                 _ => unreachable!(),
             }
-            if s || op >= 0x8 && op <= 0xB {
+            if s || (0x8..=0xB).contains(&op) {
                 self.nz(result);
                 if logical {
                     self.set_flag(CPSR_C, shifter_carry);
@@ -839,11 +916,23 @@ impl Cpu {
             let pre = instr & (1 << 24) != 0;
             let writeback = !pre || instr & (1 << 21) != 0;
             let offset = self.arm_transfer_offset(instr);
-            let base = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
-            let addr = if add { base.wrapping_add(offset) } else { base.wrapping_sub(offset) };
+            let base = if rn == 15 {
+                pc.wrapping_add(8)
+            } else {
+                self.regs[rn]
+            };
+            let addr = if add {
+                base.wrapping_add(offset)
+            } else {
+                base.wrapping_sub(offset)
+            };
             let effective = if pre { addr } else { base };
             if load {
-                let value = if byte { self.read_byte(bus, effective) } else { self.read_word(bus, effective) };
+                let value = if byte {
+                    self.read_byte(bus, effective)
+                } else {
+                    self.read_word(bus, effective)
+                };
                 if rd == 15 {
                     self.regs[15] = value & !3;
                 } else {
@@ -851,7 +940,11 @@ impl Cpu {
                     self.regs[15] = pc.wrapping_add(4);
                 }
             } else {
-                let value = if rd == 15 { self.regs[15].wrapping_add(4) } else { self.regs[rd] };
+                let value = if rd == 15 {
+                    self.regs[15].wrapping_add(4)
+                } else {
+                    self.regs[rd]
+                };
                 if byte {
                     bus.write8(effective, value as u8);
                 } else {
@@ -880,8 +973,16 @@ impl Cpu {
             } else {
                 self.regs[(instr & 0xF) as usize]
             };
-            let base = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
-            let addr = if add { base.wrapping_add(offset) } else { base.wrapping_sub(offset) };
+            let base = if rn == 15 {
+                pc.wrapping_add(8)
+            } else {
+                self.regs[rn]
+            };
+            let addr = if add {
+                base.wrapping_add(offset)
+            } else {
+                base.wrapping_sub(offset)
+            };
             let effective = if pre { addr } else { base };
             let h = (instr >> 5) & 0x3;
             if load {
@@ -889,22 +990,42 @@ impl Cpu {
                     0b01 => self.read_half(bus, effective),
                     0b10 => {
                         let v = self.read_byte(bus, effective);
-                        if v & 0x80 != 0 { v | 0xFFFF_FF00 } else { v }
+                        if v & 0x80 != 0 {
+                            v | 0xFFFF_FF00
+                        } else {
+                            v
+                        }
                     }
                     _ => {
                         if effective & 1 != 0 {
                             let v = self.read_byte(bus, effective);
-                            if v & 0x80 != 0 { v | 0xFFFF_FF00 } else { v }
+                            if v & 0x80 != 0 {
+                                v | 0xFFFF_FF00
+                            } else {
+                                v
+                            }
                         } else {
                             let v = self.read_half(bus, effective);
-                            if v & 0x8000 != 0 { v | 0xFFFF_0000 } else { v }
+                            if v & 0x8000 != 0 {
+                                v | 0xFFFF_0000
+                            } else {
+                                v
+                            }
                         }
                     }
                 };
-                if rd == 15 { self.regs[15] = value & !3; }
-                else { self.regs[rd] = value; self.regs[15] = pc.wrapping_add(4); }
+                if rd == 15 {
+                    self.regs[15] = value & !3;
+                } else {
+                    self.regs[rd] = value;
+                    self.regs[15] = pc.wrapping_add(4);
+                }
             } else {
-                let value = if rd == 15 { self.regs[15].wrapping_add(4) } else { self.regs[rd] };
+                let value = if rd == 15 {
+                    self.regs[15].wrapping_add(4)
+                } else {
+                    self.regs[rd]
+                };
                 self.write_half(bus, effective, value as u16);
                 self.regs[15] = pc.wrapping_add(4);
             }
@@ -915,8 +1036,8 @@ impl Cpu {
             return Ok(3);
         }
 
-        // SWP / SWPB
-        if instr & 0x0FB0_0FF0 == 0x0100_0090 || instr & 0x0FB0_0FF0 == 0x0140_0090 {
+        // SWP / SWPB（mask 唔包含 bit 22；下面用 bit 22 區分 byte／word）
+        if instr & 0x0FB0_0FF0 == 0x0100_0090 {
             let rn = ((instr >> 16) & 0xF) as usize;
             let rd = ((instr >> 12) & 0xF) as usize;
             let rm = (instr & 0xF) as usize;
@@ -945,7 +1066,11 @@ impl Cpu {
             let s_bit = instr & (1 << 22) != 0;
             let mask = instr & 0xFFFF;
             let n = mask.count_ones();
-            let base = if rn == 15 { pc.wrapping_add(8) } else { self.regs[rn] };
+            let base = if rn == 15 {
+                pc.wrapping_add(8)
+            } else {
+                self.regs[rn]
+            };
             let user_bank = s_bit && !(load && mask & 0x8000 != 0);
 
             // 空清單（ARMv4 未定義；Python reference 有明確模型）
@@ -954,7 +1079,11 @@ impl Cpu {
                     self.regs[15] = bus.read32(base) & !3;
                 } else {
                     let addr = if pre {
-                        if add { base.wrapping_add(4) } else { base.wrapping_sub(0x40) }
+                        if add {
+                            base.wrapping_add(4)
+                        } else {
+                            base.wrapping_sub(0x40)
+                        }
                     } else if add {
                         base
                     } else {
@@ -963,7 +1092,11 @@ impl Cpu {
                     bus.write32(addr, pc.wrapping_add(12));
                 }
                 if writeback && rn != 15 {
-                    self.regs[rn] = if add { base.wrapping_add(0x40) } else { base.wrapping_sub(0x40) };
+                    self.regs[rn] = if add {
+                        base.wrapping_add(0x40)
+                    } else {
+                        base.wrapping_sub(0x40)
+                    };
                 }
                 if !load {
                     self.regs[15] = pc.wrapping_add(4);
@@ -980,11 +1113,17 @@ impl Cpu {
             } else {
                 base.wrapping_sub(4 * n).wrapping_add(4)
             };
-            let new_base = if add { base.wrapping_add(4 * n) } else { base.wrapping_sub(4 * n) };
+            let new_base = if add {
+                base.wrapping_add(4 * n)
+            } else {
+                base.wrapping_sub(4 * n)
+            };
             let first_reg = mask.trailing_zeros() as usize;
             let mut addr = start;
             for reg in 0..16 {
-                if mask & (1 << reg) == 0 { continue; }
+                if mask & (1 << reg) == 0 {
+                    continue;
+                }
                 if load {
                     let value = self.read_word(bus, addr);
                     if reg == 15 {
@@ -996,7 +1135,11 @@ impl Cpu {
                     }
                 } else {
                     let value = if reg == rn {
-                        if first_reg == rn { base } else { new_base }
+                        if first_reg == rn {
+                            base
+                        } else {
+                            new_base
+                        }
                     } else if user_bank && (8..=14).contains(&reg) {
                         self.user_get(reg)
                     } else if reg == 15 {
@@ -1071,7 +1214,11 @@ impl Cpu {
             return Ok(3);
         }
 
-        Err(CpuError::Unsupported { pc, opcode: instr, thumb: false })
+        Err(CpuError::Unsupported {
+            pc,
+            opcode: instr,
+            thumb: false,
+        })
     }
 
     fn step_thumb(&mut self, bus: &mut Bus, pc: u32) -> Result<u32, CpuError> {
@@ -1100,11 +1247,22 @@ impl Cpu {
             let sub = (instr >> 9) & 1 != 0;
             let a = self.regs[rs];
             let b = if immediate { rn as u32 } else { self.regs[rn] };
-            let result = if sub { a.wrapping_sub(b) } else { a.wrapping_add(b) };
+            let result = if sub {
+                a.wrapping_sub(b)
+            } else {
+                a.wrapping_add(b)
+            };
             self.regs[rd] = result;
             self.nz(result);
             self.set_flag(CPSR_C, if sub { a >= b } else { result < a });
-            self.set_flag(CPSR_V, if sub { ((a ^ b) & (a ^ result) & 0x8000_0000) != 0 } else { ((a ^ result) & (b ^ result) & 0x8000_0000) != 0 });
+            self.set_flag(
+                CPSR_V,
+                if sub {
+                    ((a ^ b) & (a ^ result) & 0x8000_0000) != 0
+                } else {
+                    ((a ^ result) & (b ^ result) & 0x8000_0000) != 0
+                },
+            );
             self.regs[15] = pc.wrapping_add(2);
             return Ok(1);
         }
@@ -1120,7 +1278,9 @@ impl Cpu {
                 2 => (a.wrapping_add(imm), true),
                 _ => (a.wrapping_sub(imm), true),
             };
-            if write { self.regs[rd] = result; }
+            if write {
+                self.regs[rd] = result;
+            }
             self.nz(result);
             if op != 0 {
                 if op == 1 || op == 3 {
@@ -1147,7 +1307,9 @@ impl Cpu {
             let cond = (instr >> 8) & 0xF;
             if self.condition_ok(cond) {
                 let mut off = (instr & 0xFF) as i32;
-                if off & 0x80 != 0 { off -= 0x100; }
+                if off & 0x80 != 0 {
+                    off -= 0x100;
+                }
                 self.regs[15] = pc.wrapping_add(4).wrapping_add((off as u32) << 1) & !1;
                 self.cycles += 1;
                 return Ok(2);
@@ -1158,7 +1320,9 @@ impl Cpu {
         // format 18: unconditional branch
         if (instr >> 11) & 0x1F == 0x1C {
             let mut off = (instr & 0x7FF) as i32;
-            if off & 0x400 != 0 { off -= 0x800; }
+            if off & 0x400 != 0 {
+                off -= 0x800;
+            }
             self.regs[15] = pc.wrapping_add(4).wrapping_add((off as u32) << 1) & !1;
             self.cycles += 1;
             return Ok(2);
@@ -1189,19 +1353,45 @@ impl Cpu {
                 };
                 self.regs[rd] = result;
                 self.nz(result);
-                if let Some(c) = carry_out { self.set_flag(CPSR_C, c); }
+                if let Some(c) = carry_out {
+                    self.set_flag(CPSR_C, c);
+                }
                 self.regs[15] = pc.wrapping_add(2);
                 return Ok(1);
             }
-            let (mut result, write, logical) = match op {
+            let (result, write, logical) = match op {
                 0x0 => (a & b, true, true),
                 0x1 => (a ^ b, true, true),
-                0x2 => { let (v,c)=self.shift(a,0,b & 0xFF,carry); self.set_flag(CPSR_C,c); (v,true,false) }
-                0x3 => { let (v,c)=self.shift(a,1,b & 0xFF,carry); self.set_flag(CPSR_C,c); (v,true,false) }
-                0x4 => { let (v,c)=self.shift(a,2,b & 0xFF,carry); self.set_flag(CPSR_C,c); (v,true,false) }
-                0x5 => (a.wrapping_add(b).wrapping_add(u32::from(carry)), true, false),
-                0x6 => (a.wrapping_sub(b).wrapping_sub(u32::from(!carry)), true, false),
-                0x7 => { let (v,c)=self.shift(a,3,b & 0xFF,carry); self.set_flag(CPSR_C,c); (v,true,false) }
+                0x2 => {
+                    let (v, c) = self.shift(a, 0, b & 0xFF, carry);
+                    self.set_flag(CPSR_C, c);
+                    (v, true, false)
+                }
+                0x3 => {
+                    let (v, c) = self.shift(a, 1, b & 0xFF, carry);
+                    self.set_flag(CPSR_C, c);
+                    (v, true, false)
+                }
+                0x4 => {
+                    let (v, c) = self.shift(a, 2, b & 0xFF, carry);
+                    self.set_flag(CPSR_C, c);
+                    (v, true, false)
+                }
+                0x5 => (
+                    a.wrapping_add(b).wrapping_add(u32::from(carry)),
+                    true,
+                    false,
+                ),
+                0x6 => (
+                    a.wrapping_sub(b).wrapping_sub(u32::from(!carry)),
+                    true,
+                    false,
+                ),
+                0x7 => {
+                    let (v, c) = self.shift(a, 3, b & 0xFF, carry);
+                    self.set_flag(CPSR_C, c);
+                    (v, true, false)
+                }
                 0x8 => (a & b, false, true),
                 0x9 => (0u32.wrapping_sub(b), true, false),
                 0xA => (a.wrapping_sub(b), false, false),
@@ -1234,7 +1424,9 @@ impl Cpu {
                 };
                 self.set_flag(CPSR_V, overflow);
             }
-            if write { self.regs[rd] = result; }
+            if write {
+                self.regs[rd] = result;
+            }
             self.regs[15] = pc.wrapping_add(2);
             return Ok(1);
         }
@@ -1247,8 +1439,13 @@ impl Cpu {
             let rd = ((instr & 0x7) | (h1 << 3)) as usize;
             if op == 3 {
                 let target = self.regs[rs];
-                if target & 1 != 0 { self.cpsr |= CPSR_T; self.regs[15] = target & !1; }
-                else { self.cpsr &= !CPSR_T; self.regs[15] = target & !3; }
+                if target & 1 != 0 {
+                    self.cpsr |= CPSR_T;
+                    self.regs[15] = target & !1;
+                } else {
+                    self.cpsr &= !CPSR_T;
+                    self.regs[15] = target & !3;
+                }
                 self.cycles += 2;
                 return Ok(2);
             }
@@ -1256,10 +1453,23 @@ impl Cpu {
             let b = self.regs[rs];
             match op {
                 0 => self.regs[rd] = a.wrapping_add(b),
-                1 => { let r = a.wrapping_sub(b); self.nz(r); self.set_flag(CPSR_C, a >= b); }
-                _ => { self.regs[rd] = b; if rd == 15 { self.regs[15] &= !1; } }
+                1 => {
+                    let r = a.wrapping_sub(b);
+                    self.nz(r);
+                    self.set_flag(CPSR_C, a >= b);
+                }
+                _ => {
+                    self.regs[rd] = b;
+                    if rd == 15 {
+                        self.regs[15] &= !1;
+                    }
+                }
             }
-            self.regs[15] = if rd == 15 { self.regs[15] } else { pc.wrapping_add(2) };
+            self.regs[15] = if rd == 15 {
+                self.regs[15]
+            } else {
+                pc.wrapping_add(2)
+            };
             return Ok(1);
         }
         // format 7: load/store register offset（bits 11-9 是 op3，不是 L/B 位）
@@ -1269,23 +1479,33 @@ impl Cpu {
             let ro = ((instr >> 6) & 0x7) as usize;
             let addr = self.regs[rb].wrapping_add(self.regs[ro]);
             match (instr >> 9) & 0x7 {
-                0 => bus.write32(addr, self.regs[rd]),                     // STR
-                1 => self.write_half(bus, addr, self.regs[rd] as u16),     // STRH
-                2 => bus.write8(addr, self.regs[rd] as u8),                // STRB
-                3 => {                                                     // LDSB
+                0 => bus.write32(addr, self.regs[rd]),                 // STR
+                1 => self.write_half(bus, addr, self.regs[rd] as u16), // STRH
+                2 => bus.write8(addr, self.regs[rd] as u8),            // STRB
+                3 => {
+                    // LDSB
                     let v = self.read_byte(bus, addr);
                     self.regs[rd] = if v & 0x80 != 0 { v | 0xFFFF_FF00 } else { v };
                 }
-                4 => self.regs[rd] = self.read_word(bus, addr),            // LDR
-                5 => self.regs[rd] = self.read_half(bus, addr),            // LDRH
-                6 => self.regs[rd] = self.read_byte(bus, addr),            // LDRB
-                _ => {                                                     // LDSH
+                4 => self.regs[rd] = self.read_word(bus, addr), // LDR
+                5 => self.regs[rd] = self.read_half(bus, addr), // LDRH
+                6 => self.regs[rd] = self.read_byte(bus, addr), // LDRB
+                _ => {
+                    // LDSH
                     let v = if addr & 1 != 0 {
                         let byte = self.read_byte(bus, addr);
-                        if byte & 0x80 != 0 { byte | 0xFFFF_FF00 } else { byte }
+                        if byte & 0x80 != 0 {
+                            byte | 0xFFFF_FF00
+                        } else {
+                            byte
+                        }
                     } else {
                         let half = self.read_half(bus, addr);
-                        if half & 0x8000 != 0 { half | 0xFFFF_0000 } else { half }
+                        if half & 0x8000 != 0 {
+                            half | 0xFFFF_0000
+                        } else {
+                            half
+                        }
                     };
                     self.regs[rd] = v;
                 }
@@ -1301,7 +1521,11 @@ impl Cpu {
             let byte = instr & (1 << 12) != 0;
             let addr = self.regs[rb].wrapping_add(if byte { off } else { off << 2 });
             if instr & (1 << 11) != 0 {
-                self.regs[rd] = if byte { self.read_byte(bus, addr) } else { self.read_word(bus, addr) };
+                self.regs[rd] = if byte {
+                    self.read_byte(bus, addr)
+                } else {
+                    self.read_word(bus, addr)
+                };
             } else if byte {
                 bus.write8(addr, self.regs[rd] as u8);
             } else {
@@ -1315,8 +1539,11 @@ impl Cpu {
             let rd = (instr & 0x7) as usize;
             let rb = ((instr >> 3) & 0x7) as usize;
             let addr = self.regs[rb].wrapping_add(((instr >> 6) & 0x1F) << 1);
-            if instr & (1 << 11) != 0 { self.regs[rd] = self.read_half(bus, addr); }
-            else { self.write_half(bus, addr, self.regs[rd] as u16); }
+            if instr & (1 << 11) != 0 {
+                self.regs[rd] = self.read_half(bus, addr);
+            } else {
+                self.write_half(bus, addr, self.regs[rd] as u16);
+            }
             self.regs[15] = pc.wrapping_add(2);
             return Ok(if instr & (1 << 11) != 0 { 3 } else { 2 });
         }
@@ -1324,15 +1551,22 @@ impl Cpu {
         if (instr >> 12) & 0xF == 0x9 {
             let rd = ((instr >> 8) & 0x7) as usize;
             let addr = self.regs[13].wrapping_add((instr & 0xFF) << 2);
-            if instr & (1 << 11) != 0 { self.regs[rd] = self.read_word(bus, addr); }
-            else { bus.write32(addr, self.regs[rd]); }
+            if instr & (1 << 11) != 0 {
+                self.regs[rd] = self.read_word(bus, addr);
+            } else {
+                bus.write32(addr, self.regs[rd]);
+            }
             self.regs[15] = pc.wrapping_add(2);
             return Ok(if instr & (1 << 11) != 0 { 3 } else { 2 });
         }
         // format 12: load address
         if (instr >> 12) & 0xF == 0xA {
             let rd = ((instr >> 8) & 0x7) as usize;
-            let base = if instr & (1 << 11) != 0 { self.regs[13] } else { pc.wrapping_add(4) & !3 };
+            let base = if instr & (1 << 11) != 0 {
+                self.regs[13]
+            } else {
+                pc.wrapping_add(4) & !3
+            };
             self.regs[rd] = base.wrapping_add((instr & 0xFF) << 2);
             self.regs[15] = pc.wrapping_add(2);
             return Ok(1);
@@ -1340,8 +1574,11 @@ impl Cpu {
         // format 13: add SP
         if (instr >> 8) & 0xFF == 0xB0 {
             let imm = (instr & 0x7F) << 2;
-            if instr & (1 << 7) != 0 { self.regs[13] = self.regs[13].wrapping_sub(imm); }
-            else { self.regs[13] = self.regs[13].wrapping_add(imm); }
+            if instr & (1 << 7) != 0 {
+                self.regs[13] = self.regs[13].wrapping_sub(imm);
+            } else {
+                self.regs[13] = self.regs[13].wrapping_add(imm);
+            }
             self.regs[15] = pc.wrapping_add(2);
             return Ok(1);
         }
@@ -1349,14 +1586,22 @@ impl Cpu {
         if (instr >> 12) & 0xF == 0xB && instr & (1 << 10) != 0 {
             let load = instr & (1 << 11) != 0;
             let mut mask = instr & 0xFF;
-            if instr & (1 << 8) != 0 { mask |= if load { 1 << 15 } else { 1 << 14 }; }
+            if instr & (1 << 8) != 0 {
+                mask |= if load { 1 << 15 } else { 1 << 14 };
+            }
             let n = mask.count_ones();
             if load {
                 let mut addr = self.regs[13];
                 for reg in 0..16 {
-                    if mask & (1 << reg) == 0 { continue; }
+                    if mask & (1 << reg) == 0 {
+                        continue;
+                    }
                     let value = self.read_word(bus, addr);
-                    if reg == 15 { self.regs[15] = value & !1; } else { self.regs[reg] = value; }
+                    if reg == 15 {
+                        self.regs[15] = value & !1;
+                    } else {
+                        self.regs[reg] = value;
+                    }
                     addr = addr.wrapping_add(4);
                 }
                 self.regs[13] = self.regs[13].wrapping_add(4 * n);
@@ -1364,7 +1609,9 @@ impl Cpu {
                 let mut addr = self.regs[13].wrapping_sub(4 * n);
                 self.regs[13] = addr;
                 for reg in 0..16 {
-                    if mask & (1 << reg) == 0 { continue; }
+                    if mask & (1 << reg) == 0 {
+                        continue;
+                    }
                     bus.write32(addr, self.regs[reg]);
                     addr = addr.wrapping_add(4);
                 }
@@ -1380,21 +1627,26 @@ impl Cpu {
             let load = instr & (1 << 11) != 0;
             let list = instr & 0xFF;
             let mut addr = self.regs[rb];
-            let start = addr;
             for reg in 0..8 {
-                if list & (1 << reg) == 0 { continue; }
-                if load { self.regs[reg] = self.read_word(bus, addr); }
-                else { bus.write32(addr, self.regs[reg]); }
+                if list & (1 << reg) == 0 {
+                    continue;
+                }
+                if load {
+                    self.regs[reg] = self.read_word(bus, addr);
+                } else {
+                    bus.write32(addr, self.regs[reg]);
+                }
                 addr = addr.wrapping_add(4);
             }
-            if load && list & (1 << rb) == 0 {
-                self.regs[rb] = addr;
-            } else if !load {
+            if !load || list & (1 << rb) == 0 {
                 self.regs[rb] = addr;
             }
-            let _ = start;
             self.regs[15] = pc.wrapping_add(2);
-            return Ok(if load { 3 + list.count_ones() } else { 2 + list.count_ones() });
+            return Ok(if load {
+                3 + list.count_ones()
+            } else {
+                2 + list.count_ones()
+            });
         }
         // format 17: SWI
         if (instr >> 12) & 0xF == 0xD && (instr >> 8) & 0xF == 0xF {
@@ -1416,7 +1668,11 @@ impl Cpu {
             self.regs[15] = pc.wrapping_add(4).wrapping_add(signed as u32) & !1;
             return Ok(3);
         }
-        Err(CpuError::Unsupported { pc, opcode: instr, thumb: true })
+        Err(CpuError::Unsupported {
+            pc,
+            opcode: instr,
+            thumb: true,
+        })
     }
 
     /// 套用 HLE／BIOS post-boot 的 CPU 狀態（規格 2.1.1）。
@@ -1455,7 +1711,11 @@ impl Cpu {
             return 0;
         }
         if self.irq_wait < 0 {
-            self.irq_wait = if bus.mgba_timing && !bus.functional { 5 } else { 2 };
+            self.irq_wait = if bus.mgba_timing && !bus.functional {
+                5
+            } else {
+                2
+            };
             return 0;
         }
         self.irq_wait -= cycles.max(1) as i32;
@@ -1556,8 +1816,7 @@ ie={:04X} ime={} iflags={:04X}",
         self.save_current_bank();
         self.switch_mode(new_mode);
         self.cpsr = new_cpsr;
-        self.regs[15] = saved_lr.wrapping_sub(4)
-            & if new_cpsr & CPSR_T != 0 { !1 } else { !3 };
+        self.regs[15] = saved_lr.wrapping_sub(4) & if new_cpsr & CPSR_T != 0 { !1 } else { !3 };
         if trace {
             let depth = self.hle_irq_depth;
             eprintln!(
@@ -1613,7 +1872,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             seq = false;
         }
         let page = pc >> 24;
-        let cost = if (0x08..=0x0D).contains(&page) {
+        if (0x08..=0x0D).contains(&page) {
             if bus.prefetch_enabled() {
                 1
             } else if internal && seq {
@@ -1623,16 +1882,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             }
         } else {
             bus.access_cost(pc, width, true)
-        };
-        cost
-    }
-
-    fn units_cost(&mut self, bus: &mut Bus, base: u32, count: u32, width: u32) -> u32 {
-        let mut cost = bus.access_cost(base & !3, width, false);
-        for index in 1..count {
-            cost += bus.access_cost((base + index * width) & !3, width, true);
         }
-        cost
     }
 
     /// Legacy data access：`access_cost(nonseq)`。
@@ -1665,8 +1915,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         let mut cost = self.data_cost(bus, pc, base & !3, width);
         for index in 1..count {
             let address = (base + index * width) & !3;
-            cost += bus.access_cost(address, width, true)
-                + u32::from(bus.mgba_timing);
+            cost += bus.access_cost(address, width, true) + u32::from(bus.mgba_timing);
         }
         cost
     }
@@ -1711,12 +1960,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
     }
 
     /// Long multiply 用全 4 個 Booth cycle 時，由 high partial result 推出 C flag。
-    fn multiply_carry_hi(
-        multiplicand: u32,
-        multiplier: u32,
-        accum_hi: u32,
-        signed: bool,
-    ) -> bool {
+    fn multiply_carry_hi(multiplicand: u32, multiplier: u32, accum_hi: u32, signed: bool) -> bool {
         // 只有最後 3 次 Booth iteration（multiplier 高 6 bits）影響 bit63 carry。
         let (md, mp) = if signed {
             (
@@ -1754,13 +1998,16 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
     }
 
     fn mul_m(value: u32, signed: bool) -> u32 {
-        let check = |v: u32, bits: u32| -> bool {
-            v == 0 || (signed && v == ((1u32 << bits) - 1))
-        };
-        if check((value >> 8) & 0x00FF_FFFF, 24) { 1 }
-        else if check((value >> 16) & 0xFFFF, 16) { 2 }
-        else if check((value >> 24) & 0xFF, 8) { 3 }
-        else { 4 }
+        let check = |v: u32, bits: u32| -> bool { v == 0 || (signed && v == ((1u32 << bits) - 1)) };
+        if check((value >> 8) & 0x00FF_FFFF, 24) {
+            1
+        } else if check((value >> 16) & 0xFFFF, 16) {
+            2
+        } else if check((value >> 24) & 0xFF, 8) {
+            3
+        } else {
+            4
+        }
     }
 
     fn arm_transfer_offset(&self, instr: u32) -> u32 {
@@ -1780,31 +2027,40 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         }
     }
 
-    fn arm_addr(&mut self, bus: &mut Bus, pc: u32, instr: u32) -> u32 {
+    fn arm_addr(&mut self, _bus: &mut Bus, _pc: u32, instr: u32) -> u32 {
         let rn = ((instr >> 16) & 0xF) as usize;
         let mut base = self.regs[rn];
-        if rn == 15 { base = base.wrapping_add(8); }
+        if rn == 15 {
+            base = base.wrapping_add(8);
+        }
         let offset = self.arm_transfer_offset(instr);
         if instr & (1 << 23) != 0 {
             base = base.wrapping_add(offset);
         } else {
             base = base.wrapping_sub(offset);
         }
-        if instr & (1 << 24) == 0 { base = self.regs[rn]; }
-        let _ = pc;
+        if instr & (1 << 24) == 0 {
+            base = self.regs[rn];
+        }
         base
     }
 
-    fn arm_addr_h(&mut self, bus: &mut Bus, instr: u32) -> u32 {
+    fn arm_addr_h(&mut self, _bus: &mut Bus, instr: u32) -> u32 {
         let rn = ((instr >> 16) & 0xF) as usize;
         let mut base = self.regs[rn];
-        if rn == 15 { base = base.wrapping_add(8); }
+        if rn == 15 {
+            base = base.wrapping_add(8);
+        }
         let offset = if instr & (1 << 22) != 0 {
             (((instr >> 8) & 0xF) << 4) | (instr & 0xF)
         } else {
             self.regs[(instr & 0xF) as usize]
         };
-        if instr & (1 << 23) != 0 { base.wrapping_add(offset) } else { base.wrapping_sub(offset) }
+        if instr & (1 << 23) != 0 {
+            base.wrapping_add(offset)
+        } else {
+            base.wrapping_sub(offset)
+        }
     }
 
     fn set_fetch_seq(&mut self, instr: u32, thumb: bool) {
@@ -1814,9 +2070,11 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             if op == 0x8 {
                 let alu = (instr >> 6) & 0xF;
                 sequential = matches!(alu, 0xD | 0x2 | 0x3 | 0x4 | 0x7);
-            } else if matches!(op, 0x9 | 0xB | 0xD | 0xF | 0x11 | 0x13 | 0x14 | 0x16 | 0x18 | 0x1A | 0x1B) {
-                sequential = true;
-            } else if op == 0x17 || (op == 0x16 && instr & 0x400 != 0) {
+            } else if matches!(
+                op,
+                0x9 | 0xB | 0xD | 0xF | 0x11 | 0x13 | 0x14 | 0x16 | 0x18 | 0x1A | 0x1B
+            ) || op == 0x17
+            {
                 sequential = true;
             }
         } else {
@@ -1829,7 +2087,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 || instr & 0x0E00_0F90 == 0x0000_0090
                 || instr & 0x0FC0_00F0 == 0x0000_0090
                 || instr & 0x0F80_00F0 == 0x0080_0090
-                || ((instr >> 25) & 0x7 == 0 && matches!((instr >> 4) & 0xF, 0xB | 0xD | 0xF)) {
+                || ((instr >> 25) & 0x7 == 0 && matches!((instr >> 4) & 0xF, 0xB | 0xD | 0xF))
+            {
                 sequential = true;
             } else if (instr >> 26) & 0x3 == 0 {
                 sequential = (instr >> 25) & 1 == 0 && (instr >> 4) & 1 != 0;
@@ -1854,7 +2113,9 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         // B / BL
         if (instr >> 25) & 0x7 == 0x5 {
             let mut off = (instr & 0x00FF_FFFF) as i32;
-            if off & 0x0080_0000 != 0 { off -= 0x0100_0000; }
+            if off & 0x0080_0000 != 0 {
+                off -= 0x0100_0000;
+            }
             let target = pc.wrapping_add(8).wrapping_add((off << 2) as u32);
             return (base + self.mgba_write_pc(bus, target, 4) as i64) as u32;
         }
@@ -1886,13 +2147,15 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let address = self.regs[((instr >> 16) & 0xF) as usize] & !3;
             let delta = self.mgba_delta(bus, pc, 4) as i64;
             if instr & (1 << 20) != 0 {
-                let mut cost = base + delta + self.mgba_multiple_cost(bus, pc, true, address, n, true);
+                let mut cost =
+                    base + delta + self.mgba_multiple_cost(bus, pc, true, address, n, true);
                 if list & 0x8000 != 0 {
                     cost += self.mgba_write_pc(bus, self.regs[15] & !3, 4) as i64;
                 }
                 return cost.max(1) as u32;
             }
-            return (base + delta + self.mgba_multiple_cost(bus, pc, true, address, n, false)).max(1) as u32;
+            return (base + delta + self.mgba_multiple_cost(bus, pc, true, address, n, false)).max(1)
+                as u32;
         }
         // LDR / STR（word／byte）
         if (instr >> 26) & 0x3 == 0x1 {
@@ -1916,7 +2179,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let rs = self.regs[((instr >> 8) & 0xF) as usize];
             // Multiply long：bit22=S、bit21=A；WAIT = A ? 2 : 1。
             let signed = instr & (1 << 22) != 0;
-            let wait = Self::mgba_mul_wait(rs, signed, if instr & (1 << 21) != 0 { 2 } else { 1 }) as i32;
+            let wait =
+                Self::mgba_mul_wait(rs, signed, if instr & (1 << 21) != 0 { 2 } else { 1 }) as i32;
             let mut cost = base
                 + self.mgba_stall(bus, pc, true, wait) as i64
                 + self.mgba_delta(bus, pc, 4) as i64;
@@ -1931,7 +2195,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         if instr & 0x0FC0_00F0 == 0x0000_0090 {
             let rs = self.regs[((instr >> 8) & 0xF) as usize];
             // MUL/MLA：WAIT = A ? 1 : 0。
-            let wait = Self::mgba_mul_wait(rs, true, if instr & (1 << 21) != 0 { 1 } else { 0 }) as i32;
+            let wait =
+                Self::mgba_mul_wait(rs, true, if instr & (1 << 21) != 0 { 1 } else { 0 }) as i32;
             let mut cost = base
                 + self.mgba_stall(bus, pc, true, wait) as i64
                 + self.mgba_delta(bus, pc, 4) as i64;
@@ -1987,9 +2252,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
 
     /// mGBA ARM `ARM_WAIT_SMUL/UMUL` 的 wait 值（未經 stall）。
     fn mgba_mul_wait(value: u32, signed: bool, wait: u32) -> u32 {
-        let check = |v: u32, bits: u32| -> bool {
-            v == 0 || (signed && v == ((1u32 << bits) - 1))
-        };
+        let check = |v: u32, bits: u32| -> bool { v == 0 || (signed && v == ((1u32 << bits) - 1)) };
         if check((value >> 8) & 0x00FF_FFFF, 24) {
             wait + 1
         } else if check((value >> 16) & 0xFFFF, 16) {
@@ -2052,7 +2315,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             if bus.prefetch_enabled() && start < 0x0800_0000 {
                 // Python `_mgba_multiple_cost` 用 `mgba_access(pc, 2, 1)` 原值
                 // （唔係 mGBA wait 公約），所以呢度唔可以減 1。
-                let seq16 = bus.access_cost(pc, 2, true) as u32;
+                let seq16 = bus.access_cost(pc, 2, true);
                 let internal = if load {
                     count.saturating_sub(2 * seq16)
                 } else {
@@ -2109,11 +2372,11 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 Some(Self::div_stall(num, denom))
             }
             0x08 => Some(Self::sqrt_stall(self.regs[0])),
-            0x09 => Some(Self::arctan_stall(self.regs[0] as i32) as i64),
+            0x09 => Some(Self::arctan_stall(self.regs[0] as i32)),
             0x0A => {
                 let x = self.regs[0] as i32;
                 let y = self.regs[1] as i32;
-                Some(Self::arctan2_stall(x, y) as i64)
+                Some(Self::arctan2_stall(x, y))
             }
             _ => None,
         }
@@ -2219,7 +2482,6 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             bound += accum;
             bound >>= 1;
             if bound >= old_bound {
-                bound = old_bound;
                 break;
             }
         }
@@ -2236,10 +2498,28 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         let thumb = width == 2;
         let gamepak = matches!(next >> 24, 0x08..=0x0D);
         let mut profile = match next >> 24 {
-            0x02 => if thumb { 45 } else { 44 },        // EWRAM
-            0x03 => if thumb { 43 } else { 42 },        // IWRAM
-            0x08..=0x0D => 47,                          // GamePak／ROM
-            _ => if thumb { 45 } else { 44 },
+            0x02 => {
+                if thumb {
+                    45
+                } else {
+                    44
+                }
+            } // EWRAM
+            0x03 => {
+                if thumb {
+                    43
+                } else {
+                    42
+                }
+            } // IWRAM
+            0x08..=0x0D => 47, // GamePak／ROM
+            _ => {
+                if thumb {
+                    45
+                } else {
+                    44
+                }
+            }
         };
         // WS0 first-access 較短的 config（suite 的 `.N.`／`PN.`／`.NS`／`PNS`，
         // WAITCNT bit2）return refill 少 1 cycle（實測校準，見 TIMING.md 4f）。
@@ -2255,12 +2535,11 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
     /// `CpuFastSet`）；我哋純 HLE，所以按 element 數量計：32-bit copy 實測
     /// 256 words ≈ 3341 cycles（≈13/word）。fill 模式只寫唔讀，16-bit 模式
     /// 每個 element 成本約一半（見 TIMING.md 4g）。
-    fn hle_cpuset_transfer(src: u32, dst: u32, control: u32, fast: bool) -> i64 {
-        let _ = (src, dst);
+    fn hle_cpuset_transfer(control: u32) -> i64 {
         let count = (control & 0x001F_FFFF) as i64;
         let fill = control & 0x0100_0000 != 0;
         let width32 = control & 0x0400_0000 != 0;
-        let units = if fast { count.max(1) } else { count.max(1) };
+        let units = count.max(1);
         let per_unit = match (width32, fill) {
             (true, false) => 25,
             (true, true) => 16,
@@ -2278,7 +2557,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 + nonseq
                 + bus.access_cost(pc, width, false) as i64
                 + bus.access_cost(pc, width, true) as i64
-                + Self::hle_cpuset_transfer(self.regs[0], self.regs[1], self.regs[2], number == 0x0C);
+                + Self::hle_cpuset_transfer(self.regs[2]);
         }
         if let Some(stall) = self.mgba_bios_stall(number) {
             if stall >= 18 {
@@ -2299,10 +2578,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             } else {
                 bus.access_cost(next, 4, false) + bus.access_cost(next, 4, true)
             };
-            return stall
-                + 45
-                + bus.access_cost(pc, 2, false) as i64
-                + returns as i64;
+            return stall + 45 + bus.access_cost(pc, 2, false) as i64 + returns as i64;
         }
         let nonseq = bus.access_cost(pc, 2, false) as i64;
         let base = if thumb { 2 } else { 4 };
@@ -2324,16 +2600,22 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         let pc = pc & !3;
         if (instr >> 25) & 0x7 == 0x5 {
             let mut off = (instr & 0x00FF_FFFF) as i32;
-            if off & 0x0080_0000 != 0 { off -= 0x0100_0000; }
+            if off & 0x0080_0000 != 0 {
+                off -= 0x0100_0000;
+            }
             let target = pc.wrapping_add(8).wrapping_add((off << 2) as u32);
-            return self.fetch_cost(bus, pc, 4, false) + bus.access_cost(target, 4, false) + self.refill_seq(bus, target, 4);
+            return self.fetch_cost(bus, pc, 4, false)
+                + bus.access_cost(target, 4, false)
+                + self.refill_seq(bus, target, 4);
         }
         if (instr >> 24) & 0xF == 0xF {
             return 2 * self.fetch_cost(bus, pc, 4, false) + 1;
         }
         if instr & 0x0FFF_FFF0 == 0x012F_FF10 {
             let target = self.regs[(instr & 0xF) as usize] & !3;
-            return self.fetch_cost(bus, pc, 4, false) + bus.access_cost(target, 4, false) + self.refill_seq(bus, target, 4);
+            return self.fetch_cost(bus, pc, 4, false)
+                + bus.access_cost(target, 4, false)
+                + self.refill_seq(bus, target, 4);
         }
         if instr & 0x0FB0_F000 == 0x0120_F000 || instr & 0x0FB0_F000 == 0x0320_F000 {
             return self.fetch_cost(bus, pc, 4, false);
@@ -2345,13 +2627,21 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let n = (instr & 0xFFFF).count_ones().max(1);
             let rn = self.regs[((instr >> 16) & 0xF) as usize] & !3;
             if instr & (1 << 20) != 0 {
-                let mut cost = self.fetch_cost(bus, pc, 4, true) + self.units_cost2(bus, pc, rn, n, 4) + (n - 1);
-                if instr & 0x8000 != 0 { cost += 2; }
-                else { cost += 1; }
+                let mut cost = self.fetch_cost(bus, pc, 4, true)
+                    + self.units_cost2(bus, pc, rn, n, 4)
+                    + (n - 1);
+                if instr & 0x8000 != 0 {
+                    cost += 2;
+                } else {
+                    cost += 1;
+                }
                 cost += self.post_delta(bus, pc, 4);
                 return cost;
             }
-            return self.fetch_cost(bus, pc, 4, true) + self.units_cost2(bus, pc, rn, n, 4) + bus.access_cost(rn, 4, false) + self.post_delta(bus, pc, 4);
+            return self.fetch_cost(bus, pc, 4, true)
+                + self.units_cost2(bus, pc, rn, n, 4)
+                + bus.access_cost(rn, 4, false)
+                + self.post_delta(bus, pc, 4);
         }
         if (instr >> 26) & 0x3 == 0x1 {
             let rd = (instr >> 12) & 0xF;
@@ -2359,27 +2649,36 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             if instr & (1 << 20) != 0 {
                 let width = if instr & (1 << 22) != 0 { 1 } else { 4 };
                 let mut cost = self.fetch_cost(bus, pc, 4, true)
-                    + self.data_cost(bus, pc, addr, width) + 1 + self.post_delta(bus, pc, 4);
+                    + self.data_cost(bus, pc, addr, width)
+                    + 1
+                    + self.post_delta(bus, pc, 4);
                 if rd == 15 {
-                    cost += self.fetch_cost(bus, pc, 4, false) + bus.access_cost(pc, 4, false) + self.refill_seq(bus, pc, 4);
+                    cost += self.fetch_cost(bus, pc, 4, false)
+                        + bus.access_cost(pc, 4, false)
+                        + self.refill_seq(bus, pc, 4);
                 }
                 return cost;
             }
             let width = if instr & (1 << 22) != 0 { 1 } else { 4 };
             let mut cost = self.fetch_cost(bus, pc, 4, true)
-                + self.data_cost(bus, pc, addr, width) + self.post_delta(bus, pc, 4);
-            if width == 4 && Self::io_word_extra(addr) { cost += 1; }
+                + self.data_cost(bus, pc, addr, width)
+                + self.post_delta(bus, pc, 4);
+            if width == 4 && Self::io_word_extra(addr) {
+                cost += 1;
+            }
             return cost;
         }
         if instr & 0x0F80_00F0 == 0x0080_0090 {
             let rs = self.regs[((instr >> 8) & 0xF) as usize];
             let signed = instr & (1 << 22) != 0;
-            return self.fetch_cost(bus, pc, 4, true) + Self::mul_m(rs, signed)
+            return self.fetch_cost(bus, pc, 4, true)
+                + Self::mul_m(rs, signed)
                 + if instr & (1 << 21) != 0 { 2 } else { 1 };
         }
         if instr & 0x0FC0_00F0 == 0x0000_0090 {
             let rs = self.regs[((instr >> 8) & 0xF) as usize];
-            return self.fetch_cost(bus, pc, 4, true) + Self::mul_m(rs, false)
+            return self.fetch_cost(bus, pc, 4, true)
+                + Self::mul_m(rs, false)
                 + if instr & (1 << 21) != 0 { 1 } else { 0 };
         }
         if matches!((instr >> 4) & 0xF, 0xB | 0xD | 0xF) {
@@ -2387,18 +2686,27 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let width = if (instr >> 4) & 0xF == 0xD { 1 } else { 2 };
             if instr & (1 << 20) != 0 {
                 let mut cost = self.fetch_cost(bus, pc, 4, true)
-                    + self.data_cost(bus, pc, addr, width) + 1 + self.post_delta(bus, pc, 4);
+                    + self.data_cost(bus, pc, addr, width)
+                    + 1
+                    + self.post_delta(bus, pc, 4);
                 if (instr >> 12) & 0xF == 15 {
-                    cost += self.fetch_cost(bus, pc, 4, false) + bus.access_cost(pc, 4, false) + self.refill_seq(bus, pc, 4);
+                    cost += self.fetch_cost(bus, pc, 4, false)
+                        + bus.access_cost(pc, 4, false)
+                        + self.refill_seq(bus, pc, 4);
                 }
                 return cost;
             }
             return self.fetch_cost(bus, pc, 4, true)
-                + self.data_cost(bus, pc, addr, 2) + self.post_delta(bus, pc, 4);
+                + self.data_cost(bus, pc, addr, 2)
+                + self.post_delta(bus, pc, 4);
         }
         if instr & 0x0E00_0F90 == 0x0000_0090 {
-            let addr = self.regs[((instr >> 16) & 0xF) as usize].wrapping_add(self.regs[(instr & 0xF) as usize]);
-            return self.fetch_cost(bus, pc, 4, true) + 2 * self.data_cost(bus, pc, addr, 4) + 1 + self.post_delta(bus, pc, 4);
+            let addr = self.regs[((instr >> 16) & 0xF) as usize]
+                .wrapping_add(self.regs[(instr & 0xF) as usize]);
+            return self.fetch_cost(bus, pc, 4, true)
+                + 2 * self.data_cost(bus, pc, addr, 4)
+                + 1
+                + self.post_delta(bus, pc, 4);
         }
         if (instr >> 26) & 0x3 == 0 {
             let rd = (instr >> 12) & 0xF;
@@ -2408,7 +2716,9 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 self.fetch_cost(bus, pc, 4, false)
             };
             if rd == 15 {
-                cost += self.fetch_cost(bus, pc, 4, false) + bus.access_cost(pc, 4, false) + self.refill_seq(bus, pc, 4);
+                cost += self.fetch_cost(bus, pc, 4, false)
+                    + bus.access_cost(pc, 4, false)
+                    + self.refill_seq(bus, pc, 4);
             }
             return cost;
         }
@@ -2434,7 +2744,12 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         let delta = self.mgba_delta(bus, pc, 2) as i64;
         if op >= 0x1C {
             if op == 0x1D {
-                return (base + self.mgba_write_pc(bus, self.regs[14].wrapping_add((instr & 0x7FF) << 1) & !1, 2) as i64) as u32;
+                return (base
+                    + self.mgba_write_pc(
+                        bus,
+                        self.regs[14].wrapping_add((instr & 0x7FF) << 1) & !1,
+                        2,
+                    ) as i64) as u32;
             }
             if op == 0x1E {
                 let second = bus.read16(pc.wrapping_add(2)) as u32;
@@ -2452,7 +2767,9 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 return (base + self.mgba_write_pc(bus, target, 2) as i64) as u32;
             }
             let mut off = (instr & 0x7FF) as i32;
-            if off & 0x400 != 0 { off -= 0x800; }
+            if off & 0x400 != 0 {
+                off -= 0x800;
+            }
             let target = pc.wrapping_add(4).wrapping_add((off << 1) as u32);
             return (base + self.mgba_write_pc(bus, target, 2) as i64) as u32;
         }
@@ -2473,7 +2790,9 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         if op == 0x1A || op == 0x1B {
             if self.condition_ok((instr >> 8) & 0xF) {
                 let mut off = (instr & 0xFF) as i32;
-                if off & 0x80 != 0 { off -= 0x100; }
+                if off & 0x80 != 0 {
+                    off -= 0x100;
+                }
                 let target = pc.wrapping_add(4).wrapping_add((off << 1) as u32);
                 return (base + self.mgba_write_pc(bus, target, 2) as i64) as u32;
             }
@@ -2484,7 +2803,10 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let sp = self.regs[13];
             if op == 0x16 {
                 let base_addr = sp.wrapping_sub(4 * n);
-                return (base + delta + self.mgba_multiple_cost(bus, pc, false, base_addr & !3, n, false)).max(1) as u32;
+                return (base
+                    + delta
+                    + self.mgba_multiple_cost(bus, pc, false, base_addr & !3, n, false))
+                .max(1) as u32;
             }
             let mut cost = base + delta + self.mgba_multiple_cost(bus, pc, false, sp & !3, n, true);
             if (instr >> 8) & 1 != 0 {
@@ -2526,36 +2848,66 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let (addr, width) = if op == 0x9 {
                 (((pc + 4) & !3) + ((instr & 0xFF) << 2), 4)
             } else if op == 0xB {
-                let addr = self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
+                let addr =
+                    self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
                 let width = if (instr >> 10) & 1 != 0 {
-                    if (instr >> 9) & 1 != 0 { 2 } else { 1 }
-                } else if (instr >> 9) & 1 != 0 { 2 } else { 4 };
+                    if (instr >> 9) & 1 != 0 {
+                        2
+                    } else {
+                        1
+                    }
+                } else if (instr >> 9) & 1 != 0 {
+                    2
+                } else {
+                    4
+                };
                 (addr, width)
             } else if op == 0xD {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4, 4)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4,
+                    4,
+                )
             } else if op == 0xF {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F), 1)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F),
+                    1,
+                )
             } else if op == 0x11 {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2, 2)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2,
+                    2,
+                )
             } else {
                 (self.regs[13] + ((instr & 0xFF) << 2), 4)
             };
-            return (base + self.mgba_data(bus, pc, false, addr, width) as i64 + delta).max(1) as u32;
+            return (base + self.mgba_data(bus, pc, false, addr, width) as i64 + delta).max(1)
+                as u32;
         }
         if matches!(op, 0xA | 0xC | 0xE | 0x10 | 0x12) {
             let (addr, width) = if op == 0xA {
-                let addr = self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
+                let addr =
+                    self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
                 (addr, if (instr >> 9) & 1 != 0 { 2 } else { 4 })
             } else if op == 0xC {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4, 4)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4,
+                    4,
+                )
             } else if op == 0xE {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F), 1)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F),
+                    1,
+                )
             } else if op == 0x10 {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2, 2)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2,
+                    2,
+                )
             } else {
                 (self.regs[13] + ((instr & 0xFF) << 2), 4)
             };
-            return (base + self.mgba_store(bus, pc, false, addr, width) as i64 + delta).max(1) as u32;
+            return (base + self.mgba_store(bus, pc, false, addr, width) as i64 + delta).max(1)
+                as u32;
         }
         base.max(1) as u32
     }
@@ -2569,7 +2921,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             }
             if op == 0x1E {
                 let second = bus.read16(pc.wrapping_add(2)) as u32;
-                let mut boff = ((instr & 0x7FF) << 12) | ((second & 0x7FF) << 1);
+                let boff = ((instr & 0x7FF) << 12) | ((second & 0x7FF) << 1);
                 let target = {
                     let signed = if boff & 0x0040_0000 != 0 {
                         (boff | !0x007F_FFFF) as i32
@@ -2578,17 +2930,20 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                     };
                     pc.wrapping_add(4).wrapping_add(signed as u32) & !1
                 };
-                let _ = boff;
-                return 2 * self.fetch_cost(bus, pc, 2, false) + bus.access_cost(target, 2, false)
+                return 2 * self.fetch_cost(bus, pc, 2, false)
+                    + bus.access_cost(target, 2, false)
                     + self.refill_seq(bus, target, 2);
             }
             if op == 0x1F {
                 let target = self.regs[14].wrapping_add((instr & 0x7FF) << 1);
-                return self.fetch_cost(bus, pc, 2, false) + bus.access_cost(target, 2, false)
+                return self.fetch_cost(bus, pc, 2, false)
+                    + bus.access_cost(target, 2, false)
                     + self.refill_seq(bus, target, 2);
             }
             let mut off = (instr & 0x7FF) as i32;
-            if off & 0x400 != 0 { off -= 0x800; }
+            if off & 0x400 != 0 {
+                off -= 0x800;
+            }
             let target = pc.wrapping_add(4).wrapping_add((off << 1) as u32);
             return self.fetch_cost(bus, pc, 2, false) + bus.access_cost(target, 2, false);
         }
@@ -2600,7 +2955,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let rd = (((instr >> 7) & 1) << 3) | (instr & 0x7);
             if op2 == 3 || rd == 15 {
                 let target = self.regs[((instr >> 3) & 0xF) as usize] & !1;
-                let mut cost = self.fetch_cost(bus, pc, 2, false) + bus.access_cost(target, 2, false);
+                let mut cost =
+                    self.fetch_cost(bus, pc, 2, false) + bus.access_cost(target, 2, false);
                 let page = target >> 24;
                 if (0x08..=0x0D).contains(&page) {
                     cost += bus.access_cost(target.wrapping_add(2) & !1, 2, true);
@@ -2612,9 +2968,12 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         if op == 0x1A || op == 0x1B {
             if self.condition_ok((instr >> 8) & 0xF) {
                 let mut off = (instr & 0xFF) as i32;
-                if off & 0x80 != 0 { off -= 0x100; }
+                if off & 0x80 != 0 {
+                    off -= 0x100;
+                }
                 let target = pc.wrapping_add(4).wrapping_add((off << 1) as u32);
-                return self.fetch_cost(bus, pc, 2, false) + bus.access_cost(target, 2, false)
+                return self.fetch_cost(bus, pc, 2, false)
+                    + bus.access_cost(target, 2, false)
                     + self.refill_seq(bus, target, 2);
             }
             return self.fetch_cost(bus, pc, 2, false);
@@ -2624,22 +2983,40 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let sp = self.regs[13];
             if op == 0x16 {
                 let base = sp.wrapping_sub(4 * n);
-                if n == 0 { return self.fetch_cost(bus, pc, 2, true) + 3; }
-                return self.fetch_cost(bus, pc, 2, true) + self.units_cost2(bus, pc, base, n, 4) + bus.access_cost(base, 4, false);
+                if n == 0 {
+                    return self.fetch_cost(bus, pc, 2, true) + 3;
+                }
+                return self.fetch_cost(bus, pc, 2, true)
+                    + self.units_cost2(bus, pc, base, n, 4)
+                    + bus.access_cost(base, 4, false);
             }
             if (instr >> 8) & 1 != 0 {
-                return self.fetch_cost(bus, pc, 2, true) + self.units_cost2(bus, pc, sp, n, 4) + (n - 1) + 2 + bus.access_cost(sp, 2, false);
+                return self.fetch_cost(bus, pc, 2, true)
+                    + self.units_cost2(bus, pc, sp, n, 4)
+                    + (n - 1)
+                    + 2
+                    + bus.access_cost(sp, 2, false);
             }
-            if n == 0 { return self.fetch_cost(bus, pc, 2, true) + 13; }
-            return self.fetch_cost(bus, pc, 2, true) + self.units_cost2(bus, pc, sp, n, 4) + (n - 1) + 1;
+            if n == 0 {
+                return self.fetch_cost(bus, pc, 2, true) + 13;
+            }
+            return self.fetch_cost(bus, pc, 2, true)
+                + self.units_cost2(bus, pc, sp, n, 4)
+                + (n - 1)
+                + 1;
         }
         if op == 0x18 || op == 0x19 {
             let n = (instr & 0xFF).count_ones().max(1);
             let rb = self.regs[((instr >> 8) & 7) as usize] & !3;
             if (instr >> 11) & 1 == 0 {
-                return self.fetch_cost(bus, pc, 2, true) + self.units_cost2(bus, pc, rb, n, 4) + bus.access_cost(rb, 4, false);
+                return self.fetch_cost(bus, pc, 2, true)
+                    + self.units_cost2(bus, pc, rb, n, 4)
+                    + bus.access_cost(rb, 4, false);
             }
-            return self.fetch_cost(bus, pc, 2, true) + self.units_cost2(bus, pc, rb, n, 4) + (n - 1) + 1;
+            return self.fetch_cost(bus, pc, 2, true)
+                + self.units_cost2(bus, pc, rb, n, 4)
+                + (n - 1)
+                + 1;
         }
         if op == 0x08 {
             let alu = (instr >> 6) & 0xF;
@@ -2656,39 +3033,72 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             let (addr, width) = if op == 0x9 {
                 (((pc + 4) & !3) + ((instr & 0xFF) << 2), 4)
             } else if op == 0xB {
-                let addr = self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
+                let addr =
+                    self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
                 let width = if (instr >> 10) & 1 != 0 {
-                    if (instr >> 9) & 1 != 0 { 2 } else { 1 }
-                } else if (instr >> 9) & 1 != 0 { 2 } else { 4 };
+                    if (instr >> 9) & 1 != 0 {
+                        2
+                    } else {
+                        1
+                    }
+                } else if (instr >> 9) & 1 != 0 {
+                    2
+                } else {
+                    4
+                };
                 (addr, width)
             } else if op == 0xD {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4, 4)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4,
+                    4,
+                )
             } else if op == 0xF {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F), 1)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F),
+                    1,
+                )
             } else if op == 0x11 {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2, 2)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2,
+                    2,
+                )
             } else {
                 (self.regs[13] + ((instr & 0xFF) << 2), 4)
             };
             return self.fetch_cost(bus, pc, 2, true)
-                + self.data_cost(bus, pc, addr & 0xFFFF_FFFF, width) + 1 + self.post_delta(bus, pc, 2);
+                + self.data_cost(bus, pc, addr, width)
+                + 1
+                + self.post_delta(bus, pc, 2);
         }
         if matches!(op, 0xA | 0xC | 0xE | 0x10 | 0x12) {
             let (addr, width) = if op == 0xA {
-                let addr = self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
+                let addr =
+                    self.regs[((instr >> 3) & 7) as usize] + self.regs[((instr >> 6) & 7) as usize];
                 (addr, if (instr >> 9) & 1 != 0 { 2 } else { 4 })
             } else if op == 0xC {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4, 4)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 4,
+                    4,
+                )
             } else if op == 0xE {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F), 1)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F),
+                    1,
+                )
             } else if op == 0x10 {
-                (self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2, 2)
+                (
+                    self.regs[((instr >> 3) & 7) as usize] + ((instr >> 6) & 0x1F) * 2,
+                    2,
+                )
             } else {
                 (self.regs[13] + ((instr & 0xFF) << 2), 4)
             };
             let mut cost = self.fetch_cost(bus, pc, 2, true)
-                + self.data_cost(bus, pc, addr & 0xFFFF_FFFF, width) + self.post_delta(bus, pc, 2);
-            if width == 4 && Self::io_word_extra(addr) { cost += 1; }
+                + self.data_cost(bus, pc, addr, width)
+                + self.post_delta(bus, pc, 2);
+            if width == 4 && Self::io_word_extra(addr) {
+                cost += 1;
+            }
             return cost;
         }
         self.fetch_cost(bus, pc, 2, false)
@@ -2713,11 +3123,21 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         match number {
             0x01 => {
                 let flags = self.regs[0];
-                if flags & 0x01 != 0 { bus.ewram.fill(0); }
-                if flags & 0x02 != 0 { bus.iwram[..0x7E00].fill(0); }
-                if flags & 0x04 != 0 { bus.palette.fill(0); }
-                if flags & 0x08 != 0 { bus.vram.fill(0); }
-                if flags & 0x10 != 0 { bus.oam.fill(0); }
+                if flags & 0x01 != 0 {
+                    bus.ewram.fill(0);
+                }
+                if flags & 0x02 != 0 {
+                    bus.iwram[..0x7E00].fill(0);
+                }
+                if flags & 0x04 != 0 {
+                    bus.palette.fill(0);
+                }
+                if flags & 0x08 != 0 {
+                    bus.vram.fill(0);
+                }
+                if flags & 0x10 != 0 {
+                    bus.oam.fill(0);
+                }
                 if flags & 0x20 != 0 {
                     for offset in 0x120..0x134 {
                         bus.write8(0x0400_0000 + offset, 0);
@@ -2729,7 +3149,10 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                     }
                 }
                 if flags & 0x80 != 0 {
-                    for offset in (0x000u32..0x060).chain(0x0A9u32..0x120).chain(0x200u32..0x20A) {
+                    for offset in (0x000u32..0x060)
+                        .chain(0x0A9u32..0x120)
+                        .chain(0x200u32..0x20A)
+                    {
                         bus.write8(0x0400_0000 + offset, 0);
                     }
                     // BIOS RegisterRamReset 的 IO 復位值：BG2/BG3 affine matrix
@@ -2779,7 +3202,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 Ok(())
             }
             0x08 => {
-                self.regs[0] = (self.regs[0] as u32).isqrt() & 0xFFFF;
+                self.regs[0] = self.regs[0].isqrt() & 0xFFFF;
                 Ok(())
             }
             0x09 => {
@@ -2832,11 +3255,20 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
             }
             0x1F => {
                 const MIDI_WORD: [u32; 12] = [
-                    0x8000_0000, 0x879C_7C97, 0x8FAC_D61E, 0x9837_F052,
-                    0xA145_17CC, 0xAADC_0848, 0xB504_F334, 0xBFC8_86BB,
-                    0xCB2F_F52A, 0xD744_FCCB, 0xE411_F03A, 0xF1A1_BF39,
+                    0x8000_0000,
+                    0x879C_7C97,
+                    0x8FAC_D61E,
+                    0x9837_F052,
+                    0xA145_17CC,
+                    0xAADC_0848,
+                    0xB504_F334,
+                    0xBFC8_86BB,
+                    0xCB2F_F52A,
+                    0xD744_FCCB,
+                    0xE411_F03A,
+                    0xF1A1_BF39,
                 ];
-                let mut key = (self.regs[1] & 0xFF) as u32;
+                let mut key = self.regs[1] & 0xFF;
                 let fraction = self.regs[2] & 0xFF;
                 let mut value_fraction = fraction << 24;
                 if key > 0xB2 {
@@ -2849,7 +3281,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 };
                 let low = midi_val(key);
                 let high = midi_val(key + 1);
-                let delta = (((high.wrapping_sub(low)) as u64 * value_fraction as u64) >> 32) as u32;
+                let delta =
+                    (((high.wrapping_sub(low)) as u64 * value_fraction as u64) >> 32) as u32;
                 self.regs[0] = low.wrapping_add(delta);
                 Ok(())
             }
@@ -2877,8 +3310,16 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                     bus.write16(dst.wrapping_add(2), pb as u16);
                     bus.write16(dst.wrapping_add(4), pc as u16);
                     bus.write16(dst.wrapping_add(6), pd as u16);
-                    bus.write32(dst.wrapping_add(8), x0.wrapping_sub((pa as u32).wrapping_mul(dx as u32)).wrapping_sub((pb as u32).wrapping_mul(dy as u32)));
-                    bus.write32(dst.wrapping_add(12), y0.wrapping_sub((pc as u32).wrapping_mul(dx as u32)).wrapping_sub((pd as u32).wrapping_mul(dy as u32)));
+                    bus.write32(
+                        dst.wrapping_add(8),
+                        x0.wrapping_sub((pa as u32).wrapping_mul(dx as u32))
+                            .wrapping_sub((pb as u32).wrapping_mul(dy as u32)),
+                    );
+                    bus.write32(
+                        dst.wrapping_add(12),
+                        y0.wrapping_sub((pc as u32).wrapping_mul(dx as u32))
+                            .wrapping_sub((pd as u32).wrapping_mul(dy as u32)),
+                    );
                 }
                 Ok(())
             }
@@ -2907,7 +3348,9 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 let dest = self.regs[1];
                 let header = bus.read32(source);
                 let mut size = header & 0xF;
-                if size == 0 { size = 8; }
+                if size == 0 {
+                    size = 8;
+                }
                 if size == 1 || 32 % size != 0 {
                     return Ok(());
                 }
@@ -2915,7 +3358,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 let tree_size = bus.read8(source.wrapping_add(4)) as u32;
                 let tree = source.wrapping_add(5);
                 let bits = source.wrapping_add(4 + (tree_size + 1) * 2);
-                let words = (length + 3) / 4;
+                let words = length.div_ceil(4);
                 let mask = (1u32 << size) - 1;
                 let mut bit_position = 0u32;
                 let mut pointer = tree;
@@ -2958,11 +3401,19 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 let raw_offset = bus.read32(info.wrapping_add(4));
                 let zero_flag = raw_offset & 0x8000_0000 != 0;
                 let offset = raw_offset & 0x7FFF_FFFF;
-                let src_width = src_width.max(1).min(32);
-                let dst_width = dst_width.max(1).min(32);
+                let src_width = src_width.clamp(1, 32);
+                let dst_width = dst_width.clamp(1, 32);
                 let per_byte = (8 / src_width).max(1) as usize;
-                let src_mask = if src_width == 32 { u32::MAX } else { (1u32 << src_width) - 1 };
-                let dst_mask = if dst_width == 32 { u32::MAX } else { (1u32 << dst_width) - 1 };
+                let src_mask = if src_width == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << src_width) - 1
+                };
+                let dst_mask = if dst_width == 32 {
+                    u32::MAX
+                } else {
+                    (1u32 << dst_width) - 1
+                };
                 let mut units = Vec::new();
                 for index in 0..length {
                     let value = bus.read8(source.wrapping_add(index as u32));
@@ -3002,7 +3453,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 let mut accumulator = 0u8;
                 let mut out = Vec::with_capacity(length);
                 for index in 0..length {
-                    accumulator = accumulator.wrapping_add(bus.read8(source.wrapping_add(4 + index as u32)));
+                    accumulator =
+                        accumulator.wrapping_add(bus.read8(source.wrapping_add(4 + index as u32)));
                     out.push(accumulator);
                 }
                 for (index, pair) in out.chunks(2).enumerate() {
@@ -3017,7 +3469,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 let length = (bus.read32(source) >> 8) as usize;
                 let mut accumulator = 0u16;
                 for index in 0..length / 2 {
-                    accumulator = accumulator.wrapping_add(bus.read16(source.wrapping_add(4 + index as u32 * 2)));
+                    accumulator = accumulator
+                        .wrapping_add(bus.read16(source.wrapping_add(4 + index as u32 * 2)));
                     bus.write16(dest.wrapping_add(index as u32 * 2), accumulator);
                 }
                 Ok(())
@@ -3038,7 +3491,9 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                     let mut flags = bus.read8(cursor);
                     cursor = cursor.wrapping_add(1);
                     for _ in 0..8 {
-                        if out.len() >= length { break; }
+                        if out.len() >= length {
+                            break;
+                        }
                         if flags & 0x80 != 0 {
                             let first = bus.read8(cursor);
                             let second = bus.read8(cursor.wrapping_add(1));
@@ -3060,7 +3515,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                     // VRAM 係 16-bit 匯流排：每兩個解壓 byte 要 pack 成一個
                     // halfword（同 Python `_flush16`；奇數尾 byte 寫低 8 bit）。
                     for (index, pair) in out.chunks(2).enumerate() {
-                        let value = pair[0] as u16 | ((pair.get(1).copied().unwrap_or(0) as u16) << 8);
+                        let value =
+                            pair[0] as u16 | ((pair.get(1).copied().unwrap_or(0) as u16) << 8);
                         bus.write16(dest.wrapping_add(index as u32 * 2), value);
                     }
                 } else {
@@ -3083,7 +3539,9 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                         let count = ((flag & 0x7F) as usize) + 3;
                         let value = bus.read8(cursor);
                         cursor = cursor.wrapping_add(1);
-                        for _ in 0..count { out.push(value); }
+                        for _ in 0..count {
+                            out.push(value);
+                        }
                     } else {
                         let count = ((flag & 0x7F) as usize) + 1;
                         for _ in 0..count {
@@ -3096,7 +3554,8 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 if number == 0x15 {
                     // 同 0x12：VRAM 每個 halfword 放兩個 byte。
                     for (index, pair) in out.chunks(2).enumerate() {
-                        let value = pair[0] as u16 | ((pair.get(1).copied().unwrap_or(0) as u16) << 8);
+                        let value =
+                            pair[0] as u16 | ((pair.get(1).copied().unwrap_or(0) as u16) << 8);
                         bus.write16(dest.wrapping_add(index as u32 * 2), value);
                     }
                 } else {
@@ -3110,7 +3569,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 let source = self.regs[0];
                 let dest = self.regs[1];
                 let control = self.regs[2];
-                let count = (control & 0x1F_FFFF) as u32;
+                let count = control & 0x1F_FFFF;
                 let fill = control & (1 << 24) != 0;
                 let word = control & (1 << 26) != 0;
                 // Game Pak SRAM 係 8-bit 匯流排：BIOS 嘅 wide access 唔會先對齊，
@@ -3177,7 +3636,7 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
                 let source = self.regs[0];
                 let dest = self.regs[1];
                 let control = self.regs[2];
-                let mut count = (control & 0x1F_FFFF) as u32;
+                let mut count = control & 0x1F_FFFF;
                 if count == 0 {
                     count = 0x10_0000;
                 }
@@ -3329,7 +3788,11 @@ saved=[{:08X},{:08X},{:08X},{:08X},r12={:08X},lr={:08X}] -> cpsr={:08X} pc={:08X
         } else {
             bus.read16(if sram { address } else { address & !1 }) as u32
         };
-        if address & 1 != 0 { value.rotate_right(8) } else { value }
+        if address & 1 != 0 {
+            value.rotate_right(8)
+        } else {
+            value
+        }
     }
 
     fn write_half(&mut self, bus: &mut Bus, address: u32, value: u16) {

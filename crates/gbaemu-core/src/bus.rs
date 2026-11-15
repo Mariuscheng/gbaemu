@@ -55,7 +55,9 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || haystack.len() < needle.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|window| window == needle)
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 /// 由 ROM 內容偵測存檔類型。序列 EEPROM 仲未實作（0x0D000000 協定），
@@ -64,7 +66,11 @@ pub fn detect_save_kind(rom: &[u8]) -> SaveKind {
     if let Some(index) = find_bytes(rom, b"EEPROM_V") {
         let tail = rom.get(index + 8..index + 12).unwrap_or(&[]);
         let small = tail.starts_with(b"11") || tail.starts_with(b"120");
-        return if small { SaveKind::Eeprom512 } else { SaveKind::Eeprom8k };
+        return if small {
+            SaveKind::Eeprom512
+        } else {
+            SaveKind::Eeprom8k
+        };
     }
     if rom_contains(rom, b"SRAM_V") || rom_contains(rom, b"SRAM_F_V") {
         return SaveKind::Sram;
@@ -296,7 +302,7 @@ impl Bus {
             vram_bitmap_mode: false,
             ie: 0,
             if_: 0,
-        irq_seen: 0,
+            irq_seen: 0,
             ime: false,
             keyinput: 0x03FF,
             halt_requested: false,
@@ -361,7 +367,11 @@ impl Bus {
     }
 
     fn vram_bg_end(&self) -> usize {
-        if self.vram_bitmap_mode { 0x14000 } else { 0x10000 }
+        if self.vram_bitmap_mode {
+            0x14000
+        } else {
+            0x10000
+        }
     }
 
     /// VRAM 8-bit 寫入：BG 區複製到整個 halfword，OBJ 區忽略。
@@ -395,7 +405,7 @@ impl Bus {
         };
         if matched && !self.keypad_irq_active {
             self.if_ |= 1 << 12;
-        self.irq_seen |= 1 << 12;
+            self.irq_seen |= 1 << 12;
             self.keypad_irq_active = true;
         } else if !matched {
             self.keypad_irq_active = false;
@@ -528,7 +538,7 @@ impl Bus {
         if self.sound_debug && self.sound_debug_log.len() < 4_000_000 {
             self.sound_debug_log.push((
                 self.sound.samples,
-                ((self.io[0x85] >> 7) & 1) as u8,
+                (self.io[0x85] >> 7) & 1,
                 self.sound_fifo_a.len(),
                 self.sound.ds_a,
                 self.sound.ds_b,
@@ -588,7 +598,11 @@ impl Bus {
             SaveKind::Flash64 | SaveKind::Flash128 => {
                 if self.flash_id_mode {
                     if offset & 1 == 0 {
-                        if self.sram.len() > 0x10000 { 0x62 } else { 0xBF }
+                        if self.sram.len() > 0x10000 {
+                            0x62
+                        } else {
+                            0xBF
+                        }
                     } else if self.sram.len() > 0x10000 {
                         0x13
                     } else {
@@ -689,7 +703,11 @@ impl Bus {
     }
 
     fn eeprom_n_addr(&self) -> u32 {
-        if self.sram.len() == 0x200 { 6 } else { 14 }
+        if self.sram.len() == 0x200 {
+            6
+        } else {
+            14
+        }
     }
 
     fn eeprom_reset_cmd(&mut self) {
@@ -864,9 +882,9 @@ impl Bus {
             return None;
         }
         let field = match relative % 0x0C {
-            0..=3 => 0,  // SAD
-            4..=7 => 1,  // DAD
-            8 | 9 => 2,  // CNT_L
+            0..=3 => 0,   // SAD
+            4..=7 => 1,   // DAD
+            8 | 9 => 2,   // CNT_L
             10 | 11 => 3, // CNT_H
             _ => return None,
         };
@@ -875,14 +893,20 @@ impl Bus {
 
     fn dma_count_value(index: usize, value: u16) -> u32 {
         if value == 0 {
-            if index == 3 { 0x10000 } else { 0x4000 }
+            if index == 3 {
+                0x10000
+            } else {
+                0x4000
+            }
         } else {
             value as u32
         }
     }
 
     fn read_dma16(&self, offset: u32) -> u16 {
-        let Some((index, field)) = Self::dma_decode(offset) else { return 0 };
+        let Some((index, field)) = Self::dma_decode(offset) else {
+            return 0;
+        };
         match field {
             0 => (self.dma_sad[index] >> ((offset & 2) * 8)) as u16,
             1 => (self.dma_dad[index] >> ((offset & 2) * 8)) as u16,
@@ -892,9 +916,12 @@ impl Bus {
     }
 
     fn write_dma16(&mut self, offset: u32, value: u16) {
-        let Some((index, field)) = Self::dma_decode(offset) else { return };
+        let Some((index, field)) = Self::dma_decode(offset) else {
+            return;
+        };
         if self.sound_debug && self.dma_write_log.len() < 200_000 {
-            self.dma_write_log.push((self.sound.samples, offset, value as u32));
+            self.dma_write_log
+                .push((self.sound.samples, offset, value as u32));
         }
         match field {
             0 => {
@@ -905,8 +932,7 @@ impl Bus {
             }
             1 => {
                 let shift = (offset & 2) * 8;
-                let merged = (self.dma_dad[index] & !(0xFFFF << shift))
-                    | ((value as u32) << shift);
+                let merged = (self.dma_dad[index] & !(0xFFFF << shift)) | ((value as u32) << shift);
                 self.dma_dest_invalid[index] = index < 3 && merged >= 0x0800_0000;
                 self.dma_dad[index] = merged & Self::DMA_DST_MASK[index];
             }
@@ -914,12 +940,7 @@ impl Bus {
             _ => {
                 // mGBA `GBADMAWriteCNT_HI`：DMA0–2 只保留 0xF7E0、DMA3 0xFFE0
                 // （suite「I/O read tests」DMAxCNT_HI 的讀回值）。
-                let value = value
-                    & if index < 3 {
-                        0xF7E0
-                    } else {
-                        0xFFE0
-                    };
+                let value = value & if index < 3 { 0xF7E0 } else { 0xFFE0 };
                 let previous = self.dma_cnt_h[index];
                 self.dma_cnt_h[index] = value;
                 if value & 0x8000 == 0 {
@@ -944,7 +965,9 @@ impl Bus {
     }
 
     fn write_dma32(&mut self, offset: u32, value: u32) {
-        let Some((_, field)) = Self::dma_decode(offset) else { return };
+        let Some((_, field)) = Self::dma_decode(offset) else {
+            return;
+        };
         if self.sound_debug && self.dma_write_log.len() < 200_000 {
             self.dma_write_log.push((self.sound.samples, offset, value));
         }
@@ -1163,7 +1186,7 @@ impl Bus {
             self.dma_cnt_h[index] = control & !0x8000;
             if control & 0x4000 != 0 {
                 self.if_ |= 1 << (8 + index);
-        self.irq_seen |= 1 << (8 + index);
+                self.irq_seen |= 1 << (8 + index);
             }
         }
         cycles
@@ -1272,21 +1295,46 @@ impl Bus {
         const WS0_SECOND: [u32; 2] = [3, 2];
         const WS1_SECOND: [u32; 2] = [5, 2];
         const WS2_SECOND: [u32; 2] = [9, 2];
-        let address = if width > 1 { address & !(width - 1) } else { address };
+        let address = if width > 1 {
+            address & !(width - 1)
+        } else {
+            address
+        };
         let page = address >> 24;
         let waitcnt = self.waitcnt() as u32;
         if (0x08..=0x0D).contains(&page) {
-            let sequential = if (address & 0x1FFFF) == 0 { false } else { sequential };
-            let (first, second) = if (0x0A..=0x0B).contains(&page) {
-                (FIRST[((waitcnt >> 5) & 0x3) as usize], WS1_SECOND[((waitcnt >> 7) & 0x1) as usize])
-            } else if (0x0C..=0x0D).contains(&page) {
-                (FIRST[((waitcnt >> 8) & 0x3) as usize], WS2_SECOND[((waitcnt >> 10) & 0x1) as usize])
+            let sequential = if (address & 0x1FFFF) == 0 {
+                false
             } else {
-                (FIRST[((waitcnt >> 2) & 0x3) as usize], WS0_SECOND[((waitcnt >> 4) & 0x1) as usize])
+                sequential
+            };
+            let (first, second) = if (0x0A..=0x0B).contains(&page) {
+                (
+                    FIRST[((waitcnt >> 5) & 0x3) as usize],
+                    WS1_SECOND[((waitcnt >> 7) & 0x1) as usize],
+                )
+            } else if (0x0C..=0x0D).contains(&page) {
+                (
+                    FIRST[((waitcnt >> 8) & 0x3) as usize],
+                    WS2_SECOND[((waitcnt >> 10) & 0x1) as usize],
+                )
+            } else {
+                (
+                    FIRST[((waitcnt >> 2) & 0x3) as usize],
+                    WS0_SECOND[((waitcnt >> 4) & 0x1) as usize],
+                )
             };
             return if width == 4 {
-                if sequential { second + second } else { first + second }
-            } else if sequential { second } else { first };
+                if sequential {
+                    second + second
+                } else {
+                    first + second
+                }
+            } else if sequential {
+                second
+            } else {
+                first
+            };
         }
         if page == 0x0E || page == 0x0F {
             return FIRST[(waitcnt & 0x3) as usize];
@@ -1339,7 +1387,7 @@ impl Bus {
         let irq = self.ppu.take_irq();
         if irq != 0 {
             self.if_ |= irq & 0x0007;
-        self.irq_seen |= irq & 0x0007;
+            self.irq_seen |= irq & 0x0007;
         }
         let events = self.ppu.take_events();
         for event in events {
@@ -1375,16 +1423,20 @@ impl Bus {
     }
 
     fn read_timer16(&self, offset: u32) -> u16 {
-        let Some((index, control)) = Self::timer_decode(offset) else { return 0 };
+        let Some((index, control)) = Self::timer_decode(offset) else {
+            return 0;
+        };
         if control {
             self.timer_control[index]
         } else {
-            (self.timer_counter[index] >> ((offset & 2) * 8)) as u16
+            self.timer_counter[index] >> ((offset & 2) * 8)
         }
     }
 
     fn write_timer16(&mut self, offset: u32, value: u16) {
-        let Some((index, control)) = Self::timer_decode(offset) else { return };
+        let Some((index, control)) = Self::timer_decode(offset) else {
+            return;
+        };
         if !control {
             self.timer_reload[index] = value;
             return;
@@ -1423,7 +1475,7 @@ impl Bus {
         for _ in 0..overflows {
             if self.timer_irq[index] {
                 self.if_ |= 1 << (3 + index);
-        self.irq_seen |= 1 << (3 + index);
+                self.irq_seen |= 1 << (3 + index);
             }
             self.sound_timer_overflow(index);
             if index + 1 < 4 && self.timer_running[index + 1] && self.timer_cascade[index + 1] {
@@ -1489,12 +1541,13 @@ impl Bus {
         self.sram.fill(0xFF);
         let copy_len = sram_len.min(self.sram.len());
         self.sram[..copy_len].copy_from_slice(&sram[..copy_len]);
-        self.io.copy_from_slice(reader.bytes(0x400).ok_or("BUS snapshot IO 被截斷")?);
+        self.io
+            .copy_from_slice(reader.bytes(0x400).ok_or("BUS snapshot IO 被截斷")?);
         self.ie = reader.u32().ok_or("BUS snapshot 被截斷")? as u16;
         self.if_ = reader.u32().ok_or("BUS snapshot 被截斷")? as u16;
         self.ime = reader.u32().ok_or("BUS snapshot 被截斷")? != 0;
         self.halt_requested = reader.u8().ok_or("BUS snapshot 被截斷")? != 0;
-        self.vram_bitmap_mode = matches!(self.io[0] & 7, 3 | 4 | 5);
+        self.vram_bitmap_mode = matches!(self.io[0] & 7, 3..=5);
         if !reader.finish() {
             return Err("BUS snapshot 長度不符".to_string());
         }
@@ -1744,7 +1797,8 @@ impl Bus {
                 }
             }
             0x124 | 0x126 => {} // 接收緩衝：寫入忽略
-            0x128 => { let mut value = value & 0x7FFF;
+            0x128 => {
+                let mut value = value & 0x7FFF;
                 let old = self.sio_siocnt;
                 let mode_changed = (value ^ old) & 0x3000 != 0;
                 if mode_changed {
@@ -1796,8 +1850,7 @@ impl Bus {
             0x140 => {
                 // JOYCNT：bit6 可寫；bits0-2 只能清除（write 1 to clear）。
                 let old = self.sio_joycnt;
-                self.sio_joycnt =
-                    (value & 0x0040) | (old & !(value & 0x0007) & !0x0040);
+                self.sio_joycnt = (value & 0x0040) | (old & !(value & 0x0007) & !0x0040);
             }
             0x150 | 0x152 => {} // JOY_RECV：接收緩衝，寫入忽略
             0x154 => self.sio_joy_trans[0] = value,
@@ -1836,7 +1889,7 @@ impl Bus {
         }
         if self.sio_siocnt & 0x4000 != 0 {
             self.if_ |= 1 << 7; // IRQ_SERIAL
-        self.irq_seen |= 1 << 7;
+            self.irq_seen |= 1 << 7;
         }
     }
 
@@ -2035,10 +2088,9 @@ impl Bus {
                 }
                 let aligned = offset as u32 & !1;
                 let shift = (offset & 1) * 8;
-                let current = u16::from_le_bytes([
-                    self.io[aligned as usize],
-                    self.io[aligned as usize + 1],
-                ]) as u32;
+                let current =
+                    u16::from_le_bytes([self.io[aligned as usize], self.io[aligned as usize + 1]])
+                        as u32;
                 let merged = (current & !(0xFFu32 << shift)) | ((value as u32) << shift);
                 self.write_sound16(aligned, merged as u16);
                 return;
@@ -2062,33 +2114,37 @@ impl Bus {
             match offset {
                 0x0 => {
                     self.io[0x0] = value;
-                    self.ppu.write_dispcnt(u16::from_le_bytes([self.io[0], self.io[1]]));
-                    self.vram_bitmap_mode = matches!(self.io[0] & 7, 3 | 4 | 5);
+                    self.ppu
+                        .write_dispcnt(u16::from_le_bytes([self.io[0], self.io[1]]));
+                    self.vram_bitmap_mode = matches!(self.io[0] & 7, 3..=5);
                 }
                 0x1 => {
                     self.io[0x1] = value;
-                    self.ppu.write_dispcnt(u16::from_le_bytes([self.io[0], self.io[1]]));
-                    self.vram_bitmap_mode = matches!(self.io[0] & 7, 3 | 4 | 5);
+                    self.ppu
+                        .write_dispcnt(u16::from_le_bytes([self.io[0], self.io[1]]));
+                    self.vram_bitmap_mode = matches!(self.io[0] & 7, 3..=5);
                 }
                 0x4 => {
                     self.io[0x4] = value;
-                    self.ppu.write_dispstat(u16::from_le_bytes([self.io[4], self.io[5]]));
+                    self.ppu
+                        .write_dispstat(u16::from_le_bytes([self.io[4], self.io[5]]));
                 }
                 0x5 => {
                     self.io[0x5] = value;
-                    self.ppu.write_dispstat(u16::from_le_bytes([self.io[4], self.io[5]]));
+                    self.ppu
+                        .write_dispstat(u16::from_le_bytes([self.io[4], self.io[5]]));
                 }
                 0x6 | 0x7 => {} // VCOUNT read-only
                 // 影片暫存器寫入遮罩（mGBA renderer writeVideoRegister；
                 // suite「I/O read tests」）。
                 0x8 | 0xA | 0xC | 0xE => self.io[offset] = value,
                 0x9 | 0xB => self.io[offset] = value & 0xDF, // BG0/1CNT bit13
-                0xD | 0xF => self.io[offset] = value, // BG2/3CNT
+                0xD | 0xF => self.io[offset] = value,        // BG2/3CNT
                 0x48..=0x4B => self.io[offset] = value & 0x3F, // WININ／WINOUT
                 0x50 => self.io[offset] = value,
                 0x51 => self.io[offset] = value & 0x3F, // BLDCNT
                 0x52 | 0x53 => self.io[offset] = value & 0x1F, // BLDALPHA
-                0x130 | 0x131 => {} // KEYINPUT read-only
+                0x130 | 0x131 => {}                     // KEYINPUT read-only
                 0x200 => {
                     self.ie = (self.ie & 0xFF00) | value as u16;
                     // Python `IoRegisters` 會將 IE 原始 bytes 留喺 `_bytes`；

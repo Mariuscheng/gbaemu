@@ -1,12 +1,10 @@
 """BIOS SWI 0x00–0x2A 的 HLE 實作（規格 2.1.2；GBATEK: BIOS Functions）。
 
-自 `pygba/core/bios.py`（真 BIOS 對照過的實作）移植到新 CPU／bus 介面：
-
 * 算術：Div、DivArm、Sqrt、ArcTan、ArcTan2、GetBiosChecksum、MidiKey2Freq
 * 記憶體：CpuSet、CpuFastSet、BgAffineSet、ObjAffineSet、BitUnPack
 * 解壓：LZ77（Wram/Vram）、Huffman、RL（Wram/Vram）、Diff8/16
 * 控制：SoftReset、RegisterRamReset、Halt、Stop、IntrWait、VBlankIntrWait、
-  CustomHalt、SoundBias；SoundDriver 系列與 MultiBoot 目前為 no-op（Phase 4）。
+  CustomHalt、SoundBias；SoundDriver 系列與 MultiBoot 依 strict/lenient 契約處理。
 
 # GBATEK: BIOS Function Summary / BIOS Arithmetic Functions /
 # BIOS Rotation-Scaling Functions / BIOS Decompression Functions / BIOS Halt Functions
@@ -18,23 +16,18 @@ import logging
 import math
 
 from .swi_math import (
-    biosatan2,
     biosatan2_parts,
-    biostan,
     biostan_parts,
     midi_val,
     s16,
-    signed32,
     sdiv,
+    signed32,
 )
 
 logger = logging.getLogger("gbaemu.hle.swi")
 
 Q8 = 256
-SINTAB = tuple(
-    round(math.sin(index * math.pi / 128) * 256)
-    for index in range(256)
-)
+SINTAB = tuple(round(math.sin(index * math.pi / 128) * 256) for index in range(256))
 
 
 def _s16(value: int) -> int:
@@ -101,8 +94,8 @@ def _register_ram_reset(cpu) -> None:
         for offset in range(0x60, 0xA9):
             bus.io_registers.write8(offset, 0)
     if flags & 0x80:
-        for offset in list(range(0x000, 0x060)) + list(range(0x0A9, 0x120)) + list(
-            range(0x200, 0x20A)
+        for offset in (
+            list(range(0x000, 0x060)) + list(range(0x0A9, 0x120)) + list(range(0x200, 0x20A))
         ):
             bus.io_registers.write8(offset, 0)
         # BIOS RegisterRamReset 的 IO 復位值：BG2/BG3 affine matrix = identity
@@ -384,7 +377,7 @@ def _rl(cpu, number: int) -> None:
             bus.write8(dest + index, value)
 
 
-def _diff8(cpu, number: int) -> None:
+def _diff8(cpu, _number: int) -> None:
     bus = cpu.bus
     source, dest = cpu.regs.r[0], cpu.regs.r[1]
     length = bus.read32(source) >> 8
@@ -437,48 +430,48 @@ def _no_op(cpu) -> None:
 def build_handlers(cpu):
     """建立 SWI 編號 → handler 的 dict（供 :class:`SwiTable` 注入）。"""
 
-    def register(number, function):
-        return lambda context=None: function(cpu)
+    def register(_number, function):
+        return lambda _context=None: function(cpu)
 
     handlers = {
-        0x00: lambda context=None: _soft_reset(cpu),
-        0x01: lambda context=None: _register_ram_reset(cpu),
-        0x02: lambda context=None: _halt(cpu),
-        0x03: lambda context=None: _halt(cpu),
-        0x04: lambda context=None: _intr_wait(cpu, 0x04),
-        0x05: lambda context=None: _intr_wait(cpu, 0x05),
-        0x06: lambda context=None: _div(cpu, 0x06),
-        0x07: lambda context=None: _div(cpu, 0x07),
-        0x08: lambda context=None: _sqrt(cpu),
-        0x09: lambda context=None: _arctan(cpu),
-        0x0A: lambda context=None: _arctan2(cpu),
-        0x0B: lambda context=None: _cpu_set(cpu),
-        0x0C: lambda context=None: _cpu_fast_set(cpu),
-        0x0D: lambda context=None: _checksum(cpu),
-        0x0E: lambda context=None: _bg_affine_set(cpu),
-        0x0F: lambda context=None: _obj_affine_set(cpu),
-        0x10: lambda context=None: _bit_unpack(cpu),
-        0x11: lambda context=None: _lz77(cpu, 0x11),
-        0x12: lambda context=None: _lz77(cpu, 0x12),
-        0x13: lambda context=None: _huffman(cpu),
-        0x14: lambda context=None: _rl(cpu, 0x14),
-        0x15: lambda context=None: _rl(cpu, 0x15),
-        0x16: lambda context=None: _diff8(cpu, 0x16),
-        0x17: lambda context=None: _diff8(cpu, 0x17),
-        0x18: lambda context=None: _diff16(cpu),
-        0x19: lambda context=None: _sound_bias(cpu),
-        0x1A: lambda context=None: _no_op(cpu),
-        0x1B: lambda context=None: _no_op(cpu),
-        0x1C: lambda context=None: _no_op(cpu),
-        0x1D: lambda context=None: _no_op(cpu),
-        0x1E: lambda context=None: _no_op(cpu),
-        0x1F: lambda context=None: _midi_key_to_freq(cpu),
-        0x25: lambda context=None: _no_op(cpu),
-        0x26: lambda context=None: _soft_reset(cpu),
-        0x27: lambda context=None: _custom_halt(cpu),
-        0x28: lambda context=None: _no_op(cpu),
-        0x29: lambda context=None: _no_op(cpu),
-        0x2A: lambda context=None: _no_op(cpu),
+        0x00: lambda _context=None: _soft_reset(cpu),
+        0x01: lambda _context=None: _register_ram_reset(cpu),
+        0x02: lambda _context=None: _halt(cpu),
+        0x03: lambda _context=None: _halt(cpu),
+        0x04: lambda _context=None: _intr_wait(cpu, 0x04),
+        0x05: lambda _context=None: _intr_wait(cpu, 0x05),
+        0x06: lambda _context=None: _div(cpu, 0x06),
+        0x07: lambda _context=None: _div(cpu, 0x07),
+        0x08: lambda _context=None: _sqrt(cpu),
+        0x09: lambda _context=None: _arctan(cpu),
+        0x0A: lambda _context=None: _arctan2(cpu),
+        0x0B: lambda _context=None: _cpu_set(cpu),
+        0x0C: lambda _context=None: _cpu_fast_set(cpu),
+        0x0D: lambda _context=None: _checksum(cpu),
+        0x0E: lambda _context=None: _bg_affine_set(cpu),
+        0x0F: lambda _context=None: _obj_affine_set(cpu),
+        0x10: lambda _context=None: _bit_unpack(cpu),
+        0x11: lambda _context=None: _lz77(cpu, 0x11),
+        0x12: lambda _context=None: _lz77(cpu, 0x12),
+        0x13: lambda _context=None: _huffman(cpu),
+        0x14: lambda _context=None: _rl(cpu, 0x14),
+        0x15: lambda _context=None: _rl(cpu, 0x15),
+        0x16: lambda _context=None: _diff8(cpu, 0x16),
+        0x17: lambda _context=None: _diff8(cpu, 0x17),
+        0x18: lambda _context=None: _diff16(cpu),
+        0x19: lambda _context=None: _sound_bias(cpu),
+        0x1A: lambda _context=None: _no_op(cpu),
+        0x1B: lambda _context=None: _no_op(cpu),
+        0x1C: lambda _context=None: _no_op(cpu),
+        0x1D: lambda _context=None: _no_op(cpu),
+        0x1E: lambda _context=None: _no_op(cpu),
+        0x1F: lambda _context=None: _midi_key_to_freq(cpu),
+        0x25: lambda _context=None: _no_op(cpu),
+        0x26: lambda _context=None: _soft_reset(cpu),
+        0x27: lambda _context=None: _custom_halt(cpu),
+        0x28: lambda _context=None: _no_op(cpu),
+        0x29: lambda _context=None: _no_op(cpu),
+        0x2A: lambda _context=None: _no_op(cpu),
     }
     return handlers
 

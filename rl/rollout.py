@@ -17,12 +17,12 @@ Observation hash 係 SHA-256（observation 的 raw bytes），state hash 係
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
 
-from ..api_types import Button, GBAEnvConfig
+from ..api_types import ActionSpec, EmulatorConfig, GBAEnvConfig
 from .env import GBAEnv
 
 
@@ -32,7 +32,7 @@ def hash_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def hash_observation(observation: Any) -> str:
+def hash_observation(observation: object) -> str:
     """回傳 observation 的 SHA-256（支援 numpy array 或 bytes）。"""
 
     if isinstance(observation, (bytes, bytearray, memoryview)):
@@ -43,7 +43,7 @@ def hash_observation(observation: Any) -> str:
     return hash_bytes(repr(observation).encode("utf-8"))
 
 
-def _pressed_names(env: GBAEnv, action: Any) -> tuple[str, ...]:
+def _pressed_names(env: GBAEnv, action: object) -> tuple[str, ...]:
     """把 action 轉做排序好的按鍵名稱（順序固定 = 重播穩定）。"""
 
     pressed = env._parse_action(action)
@@ -66,11 +66,11 @@ class RolloutResult:
 
 def _run_rollout(
     rom_path: str | Path,
-    actions: Iterable[Any],
+    actions: Iterable[object],
     *,
     seed: int,
     config: GBAEnvConfig | None,
-    emulator_config: Any,
+    emulator_config: EmulatorConfig | None,
 ) -> RolloutResult:
     env = GBAEnv(rom_path, config, emulator_config=emulator_config)
     try:
@@ -103,11 +103,11 @@ def _run_rollout(
 
 def run_rollout(
     rom_path: str | Path,
-    actions: Iterable[Any],
+    actions: Iterable[object],
     *,
     seed: int = 0,
     config: GBAEnvConfig | None = None,
-    emulator_config: Any = None,
+    emulator_config: EmulatorConfig | None = None,
 ) -> RolloutResult:
     """跑一條 rollout；同 seed／actions 必定得到同一個結果。"""
 
@@ -126,7 +126,7 @@ def replay_trace(
     *,
     seed: int = 0,
     config: GBAEnvConfig | None = None,
-    emulator_config: Any = None,
+    emulator_config: EmulatorConfig | None = None,
 ) -> RolloutResult:
     """重放按鍵 trace（``trace[i]`` = 第 i 個 step 按住的按鍵名稱）。
 
@@ -137,7 +137,7 @@ def replay_trace(
 
     spec = (config or GBAEnvConfig()).action
     order = spec.button_order
-    actions: list[Any] = []
+    actions: list[object] = []
     for names in trace:
         pressed = {str(name) for name in names}
         unknown = pressed.difference(button.value for button in order)
@@ -158,7 +158,7 @@ def replay_trace(
     )
 
 
-def _discrete_index_for(spec: Any, pressed: set[str]) -> int:
+def _discrete_index_for(spec: ActionSpec, pressed: set[str]) -> int:
     wanted = frozenset(pressed)
     for index, buttons in enumerate(spec.discrete_sets):
         if frozenset(button.value for button in buttons) == wanted:
@@ -166,7 +166,15 @@ def _discrete_index_for(spec: Any, pressed: set[str]) -> int:
     raise ValueError(f"discrete_sets 冇對應 {sorted(pressed)} 的 action")
 
 
-def _pool_worker(payload: tuple[str, tuple[Any, ...], int, Any, Any]) -> RolloutResult:
+def _pool_worker(
+    payload: tuple[
+        str,
+        tuple[object, ...],
+        int,
+        GBAEnvConfig | None,
+        EmulatorConfig | None,
+    ],
+) -> RolloutResult:
     rom_path, actions, seed, config, emulator_config = payload
     return _run_rollout(
         rom_path,
@@ -179,11 +187,11 @@ def _pool_worker(payload: tuple[str, tuple[Any, ...], int, Any, Any]) -> Rollout
 
 def run_rollouts(
     rom_path: str | Path,
-    rollouts: Sequence[tuple[Sequence[Any], int]],
+    rollouts: Sequence[tuple[Sequence[object], int]],
     *,
     workers: int | None = None,
     config: GBAEnvConfig | None = None,
-    emulator_config: Any = None,
+    emulator_config: EmulatorConfig | None = None,
 ) -> list[RolloutResult]:
     """平行跑多條 rollout；``rollouts`` = [(actions, seed), ...]。
 
@@ -193,8 +201,7 @@ def run_rollouts(
     """
 
     payloads = [
-        (str(rom_path), tuple(actions), seed, config, emulator_config)
-        for actions, seed in rollouts
+        (str(rom_path), tuple(actions), seed, config, emulator_config) for actions, seed in rollouts
     ]
     if not payloads:
         return []

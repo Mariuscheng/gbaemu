@@ -1,25 +1,22 @@
-"""對外高階控制器（規格第 6 章）。
+"""對外高階控制器（Python reference 實作，規格第 6 章）。
 
-Phase 0 提供：ROM 載入、reset、HLE post-boot、記憶體/CPU/畫面/輸入的觀測，
-以及 ``inspect-rom`` 所需的 header 資訊。CPU 執行、PPU frame、snapshot
-payload 分別在 Phase 1/2/3 接上；尚未實作的方法明確 raise ``NotImplementedError``，
-不回傳假結果。
+提供 ROM 載入、reset、HLE post-boot、CPU／bus／PPU／DMA／timer／sound 執行、
+snapshot 序列化、電池存檔與觀測 views（``cpu``／``memory``／``video``／``audio``）。
 """
 
 from __future__ import annotations
-
-import os
 
 import hashlib
 import os
 import random
 import struct
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from .api_types import (
-    Button,
+    AudioMode,
     BootMode,
+    Button,
     CPUState,
     EmulatorConfig,
     EmulatorEvent,
@@ -29,16 +26,15 @@ from .api_types import (
     MemoryRegionKind,
     StepResult,
     TimingMode,
-    AudioMode,
     VideoMode,
 )
+from .breakpoints import BreakpointTable
 from .bus.address_bus import AddressBus
 from .bus.io import IRQ_KEYPAD, IRQ_TIMER0
 from .bus.regions import BIOS_SIZE
 from .config import config_sha256, validate_config
 from .cpu.arm7tdmi import Arm7Tdmi
 from .cpu.registers import CPSR_F, CPSR_I, MODE_SVC, MODE_SYS
-from .breakpoints import BreakpointTable
 from .errors import BiosChecksumError, BiosMissingError, GbaEmuError
 from .events import EventStream
 from .hle.postboot import PostBootState, apply_post_boot
@@ -46,7 +42,7 @@ from .hle.swi_impl import build_handlers
 from .hle.swi_table import SwiTable
 from .log import get_logger
 from .memory.cartridge import RomCartridge, RomHeader, load_rom_file
-from .memory.savedata import legacy_save_path_for, save_path_for
+from .memory.savedata import iter_save_paths, save_path_for, write_save_atomic
 from .state.snapshot import (
     SECTION_BUS,
     SECTION_CPU,
@@ -64,13 +60,16 @@ from .state.snapshot import (
     require_sections,
     unpack_sections,
 )
-from .video.framebuffer import HEIGHT, WIDTH, Framebuffer
+from .video.framebuffer import HEIGHT, WIDTH, Framebuffer, frame_bytes_to_array
+
+if TYPE_CHECKING:
+    from .native import NativeEmulator
 
 logger = get_logger("emulator")
 
 
 class Emulator:
-    """一個 GBA 模擬器 instance（Phase 1：CPU 執行 + 觀測）。"""
+    """一個 GBA 模擬器 instance（Python reference backend）。"""
 
     def __init__(
         self,
@@ -104,15 +103,13 @@ class Emulator:
             framebuffer=self._framebuffer,
             events=self.events,
         )
-        self._cpu = Arm7Tdmi(
-            self._bus, functional=config.timing is TimingMode.FUNCTIONAL
-        )
+        self._cpu = Arm7Tdmi(self._bus, functional=config.timing is TimingMode.FUNCTIONAL)
         # TIMED／TRACE 用 mGBA 式 active-region accounting（FUNCTIONAL 保持近似）。
-        self._cpu.bus.mgba_timing = config.timing is not TimingMode.FUNCTIONAL
+        cpu_bus = self._cpu.bus
+        if cpu_bus is not None:
+            cpu_bus.mgba_timing = config.timing is not TimingMode.FUNCTIONAL
         self._breakpoints = BreakpointTable()
-        self._swi_table = SwiTable(
-            strict=config.hle_strict, handlers=build_handlers(self._cpu)
-        )
+        self._swi_table = SwiTable(strict=config.hle_strict, handlers=build_handlers(self._cpu))
         self._cpu.swi_table = self._swi_table
         self._bus.ppu.render_enabled = config.video is VideoMode.FRAMEBUFFER
         self._bus.sound.enabled = config.audio is AudioMode.BUFFERED
@@ -135,11 +132,17 @@ class Emulator:
     @classmethod
     def from_rom(
         cls, rom_path: str | Path, *, config: EmulatorConfig | None = None
-    ) -> "Emulator":
-        if os.environ.get("GBAEMU_BACKEND", "python") == "rust":
+    ) -> Emulator | NativeEmulator:
+        if os.environ.get("GBAEMU_BACKEND", "python").lower() == "rust":
             from .native import NativeEmulator
 
-            return NativeEmulator.from_rom(rom_path, config)  # type: ignore[return-value]
+            return NativeEmulator.from_rom(rom_path, config)
+        return cls._from_rom_python(rom_path, config=config)
+
+    @classmethod
+    def _from_rom_python(
+        cls, rom_path: str | Path, *, config: EmulatorConfig | None = None
+    ) -> Emulator:
         effective = config if config is not None else EmulatorConfig()
         effective.validate()
         rom = load_rom_file(rom_path)
@@ -219,7 +222,9 @@ class Emulator:
         limit = ppu.next_irq_cycle() - ppu.total_cycles
         if ie & IRQ_KEYPAD:
             limit = min(limit, 64)
-        if ie & (IRQ_KEYPAD | IRQ_TIMER0 | (IRQ_TIMER0 << 1) | (IRQ_TIMER0 << 2) | (IRQ_TIMER0 << 3)):
+        if ie & (
+            IRQ_KEYPAD | IRQ_TIMER0 | (IRQ_TIMER0 << 1) | (IRQ_TIMER0 << 2) | (IRQ_TIMER0 << 3)
+        ):
             for index in range(4):
                 if not (ie & (IRQ_TIMER0 << index)):
                     continue
@@ -241,9 +246,7 @@ class Emulator:
         """推進到下一個 frame 邊界（規格 5.3；280,896 cycles 為一 frame）。"""
 
         self._ensure_open()
-        self._bus.ppu.render_enabled = (
-            bool(render) and self._config.video is VideoMode.FRAMEBUFFER
-        )
+        self._bus.ppu.render_enabled = bool(render) and self._config.video is VideoMode.FRAMEBUFFER
         start_cycles = self._cpu.cycles
         start_frame = self._bus.ppu.frame_index
         core = self._cpu.core
@@ -368,9 +371,7 @@ class Emulator:
             events=tuple(collected),
         )
 
-    def game_area(
-        self, layer: int | None = None, *, include_attributes: bool = False
-    ):
+    def game_area(self, layer: int | None = None, *, include_attributes: bool = False):
         """回傳 BG tile map（PyBoy ``game_area()`` 風格）。
 
         ``layer=None`` 會揀第一個 enabled 嘅 BG；回傳 numpy ``uint16`` array，
@@ -379,9 +380,7 @@ class Emulator:
 
         from .video.tilemap import read_game_area
 
-        return read_game_area(
-            self, layer=layer, include_attributes=include_attributes
-        )
+        return read_game_area(self, layer=layer, include_attributes=include_attributes)
 
     def pause(self) -> None:
         """目前係 no-op；保留 API 給呼叫端（停止推進請停止呼叫 step_*）。"""
@@ -436,6 +435,12 @@ class Emulator:
         self._bus.timers.restore_state(sections[SECTION_TMR])
         ime, ie, interrupts = struct.unpack("<III", sections[SECTION_IRQ])
         self._bus.io_registers.load_interrupts(ime, ie, interrupts)
+        keycnt, keyinput = struct.unpack("<IH", sections[SECTION_KEY])
+        self._bus.io_registers.write16(0x132, keycnt)
+        self.input.clear()
+        for button, bit in InputPort._KEY_BITS.items():
+            if not (keyinput & (1 << bit)):
+                self.input.press(button)
         self._cartridge.restore(sections[SECTION_CRT])
         self._cpu.cycles, frame = struct.unpack("<QI", sections[SECTION_SCH])
         self._bus.ppu.state.frame = frame
@@ -451,10 +456,8 @@ class Emulator:
         if self._rom_path is None:
             raise GbaEmuError("cartridge 沒有 ROM 路徑，無法寫回磁碟")
         target = save_path_for(self._rom_path)
-        temporary = target.with_name(target.name + ".tmp")
         data = self._cartridge.save.export()
-        temporary.write_bytes(data)
-        os.replace(temporary, target)
+        write_save_atomic(target, data)
         self._save_baseline = data
 
     @property
@@ -514,7 +517,7 @@ class Emulator:
         save = self._cartridge.save
         if save is None:
             return
-        for path in (save_path_for(rom_path), legacy_save_path_for(rom_path)):
+        for path in iter_save_paths(rom_path):
             if not path.exists():
                 continue
             data = path.read_bytes()
@@ -537,9 +540,7 @@ class Emulator:
         except OSError as exc:
             raise BiosMissingError(f"無法讀取 BIOS '{config.bios_path}': {exc}") from exc
         if len(data) != BIOS_SIZE:
-            raise BiosChecksumError(
-                f"BIOS 必須是 {BIOS_SIZE} bytes（16 KiB），得到 {len(data)}"
-            )
+            raise BiosChecksumError(f"BIOS 必須是 {BIOS_SIZE} bytes（16 KiB），得到 {len(data)}")
         return data
 
     def _boot(self) -> None:
@@ -547,9 +548,7 @@ class Emulator:
         self.events.clear()
         self._framebuffer.clear()
         self._cpu.reset()
-        logger.debug(
-            "boot mode=%s rom=%s", self._config.boot_mode.value, self._rom_path
-        )
+        logger.debug("boot mode=%s rom=%s", self._config.boot_mode.value, self._rom_path)
 
         if self._config.boot_mode is BootMode.HLE_ADVANCED:
             apply_post_boot(PostBootState(), self._cpu, self._bus)
@@ -561,7 +560,7 @@ class Emulator:
                 mode=MODE_SYS,
                 sp=0x03007F00,
             )
-        else:  # REQUIRE_BIOS：停在上電 reset vector，由 Phase 1 的 CPU 執行 BIOS。
+        else:  # REQUIRE_BIOS：停在上電 reset vector，由 CPU 執行真實 BIOS。
             self._cpu.apply_bare_reset(
                 0x00000000,
                 mode=MODE_SVC,
@@ -663,7 +662,7 @@ class AudioView:
 
 
 class VideoView:
-    """Framebuffer 觀測（規格 6.3）。Phase 0 畫面為全零。"""
+    """Framebuffer 觀測（規格 6.3）。"""
 
     width: ClassVar[int] = WIDTH
     height: ClassVar[int] = HEIGHT
@@ -678,12 +677,7 @@ class VideoView:
         return self._emu._framebuffer.read_scanline(line)
 
     def read_frame_array(self):
-        try:
-            import numpy as np
-        except ImportError as exc:  # pragma: no cover - 開發環境有 numpy
-            raise ImportError("read_frame_array() 需要 numpy") from exc
-        frame = self._emu._framebuffer.read_frame()
-        return np.frombuffer(frame, dtype=np.uint8).reshape((HEIGHT, WIDTH, 3)).copy()
+        return frame_bytes_to_array(self._emu._framebuffer.read_frame())
 
 
 class InputPort:

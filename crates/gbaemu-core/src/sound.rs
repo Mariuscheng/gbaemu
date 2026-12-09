@@ -130,7 +130,7 @@ impl Sound {
     pub fn write_reg(&mut self, io: &[u8], offset: u32, value: u16) {
         if offset == 0x84 {
             if value & 0x80 == 0 {
-                // Master off：GBATEK 說 PSG 暫存器全部歸零，且聲道停止。
+                // GBATEK: Master off：GBATEK 說 PSG 暫存器全部歸零，且聲道停止。
                 self.reset_channels();
             }
             return;
@@ -144,7 +144,7 @@ impl Sound {
                 self.ch1.env_timer = 0;
                 self.ch1.pos = 0;
                 self.ch1.length = 64 - (cnt_h & 0x3F) as u32;
-                // frequency／trigger 是 write-only，值要留在 channel state。
+                // HARDWARE: frequency／trigger 是 write-only，值要留在 channel state。
                 self.ch1.freq = value & 0x7FF;
                 self.ch1.timer = 0;
             }
@@ -195,17 +195,17 @@ impl Sound {
     }
 
     fn square_period(freq: u16) -> i32 {
-        // duty step = (2048-n)/4 個 PSG tick；用 1/4 tick 累加器避免浮點。
+        // HARDWARE: duty step = (2048-n)/4 個 PSG tick；用 1/4 tick 累加器避免浮點。
         (2048 - (freq & 0x7FF) as i32).max(1)
     }
 
     fn wave_period(freq: u16) -> i64 {
-        // 每個 wave digit = (2048-n)/8 個 PSG tick；累加器每次 +8。
+        // HARDWARE: 每個 wave digit = (2048-n)/8 個 PSG tick；累加器每次 +8。
         (2048 - (freq & 0x7FF) as i64).max(1)
     }
 
     fn noise_threshold(cnt_h: u16) -> i32 {
-        // 半 tick 累加器：r>0 時 period = r*2^s tick；r=0 時 2^(s-1) tick。
+        // HARDWARE: 半 tick 累加器：r>0 時 period = r*2^s tick；r=0 時 2^(s-1) tick。
         let r = (cnt_h & 0x7) as i32;
         let s = ((cnt_h >> 4) & 0xF) as i32;
         let threshold = if r != 0 { r << (s + 1) } else { 1 << s };
@@ -247,13 +247,11 @@ impl Sound {
             self.frame_sequencer(io, step);
         }
 
-        // ---- Channel 1／2：square ----
         let cnt1_h = Self::reg16(io, 0x62);
         let cnt2_l = Self::reg16(io, 0x68);
         Self::step_square(&mut self.ch1, cnt1_h);
         Self::step_square(&mut self.ch2, cnt2_l);
 
-        // ---- Channel 3：wave ----
         if self.ch3.enabled {
             let period = Self::wave_period(self.ch3.freq);
             self.ch3.timer += 8;
@@ -270,7 +268,6 @@ impl Sound {
             }
         }
 
-        // ---- Channel 4：noise ----
         if self.ch4.enabled {
             let cnt_h = Self::reg16(io, 0x7C);
             let threshold = Self::noise_threshold(cnt_h);
@@ -307,7 +304,7 @@ impl Sound {
     }
 
     fn frame_sequencer(&mut self, io: &[u8], step: u32) {
-        // Length：256 Hz（每 2 個 step）。ch1/ch2 的 length enable 在 CNT_X
+        // HARDWARE: Length：256 Hz（每 2 個 step）。ch1/ch2 的 length enable 在 CNT_X
         // bit14（同 bit12-15 音量共用 register，唔可以讀 CNT_H）。
         if step & 1 == 0 {
             let cnt1_x = Self::reg16(io, 0x64);
@@ -329,7 +326,7 @@ impl Sound {
                 }
             }
         }
-        // Sweep：128 Hz（step 2、6）。
+        // HARDWARE: Sweep：128 Hz（step 2、6）。
         if step == 2 || step == 6 {
             let cnt1_l = Self::reg16(io, 0x60);
             let time = (cnt1_l >> 4) & 7;
@@ -347,7 +344,7 @@ impl Sound {
                 }
             }
         }
-        // Envelope：64 Hz（step 7）。
+        // HARDWARE: Envelope：64 Hz（step 7）。
         if step == 7 {
             let cnt1_h = Self::reg16(io, 0x62);
             let cnt2_l = Self::reg16(io, 0x68);
@@ -389,7 +386,7 @@ impl Sound {
     fn mix(&self, io: &[u8]) -> (i16, i16) {
         let soundcnt_l = Self::reg16(io, 0x80);
         let soundcnt_h = Self::reg16(io, 0x82);
-        // PSG 音量比（SOUNDCNT_H bit0-1）：25%／50%／100%／未定義當 100%。
+        // HARDWARE: PSG 音量比（SOUNDCNT_H bit0-1）：25%／50%／100%／未定義當 100%。
         let (volume_num, volume_den) = match soundcnt_h & 3 {
             0 => (1i32, 4i32),
             1 => (1, 2),
@@ -441,7 +438,7 @@ impl Sound {
 
         let left = clamp_s16((psg_left + ds_left) * 20);
         let right = clamp_s16((psg_right + ds_right) * 20);
-        // SOUNDBIAS（0x04000088）：bit14-15 選 PWM 解析度。BIAS level 本身
+        // HARDWARE: SOUNDBIAS（0x04000088）：bit14-15 選 PWM 解析度。BIAS level 本身
         // 係 DAC 中心電壓，耳機輸出經 AC coupling 後唔會變 DC offset，所以
         // 只模擬量化 step（9-bit 每格 ≈ 40、8-bit ≈ 80、7-bit ≈ 160、
         // 6-bit ≈ 320 sample units）。
@@ -487,7 +484,7 @@ impl Sound {
         if self.ch3.enabled {
             let volume_code = (cnt3_h >> 13) & 3;
             let force75 = cnt3_h & 0x8000 != 0;
-            // 1.0 → ×16、0.5 → ×8、0.25 → ×4、force 75% → ×12。
+            // HARDWARE: 1.0 → ×16、0.5 → ×8、0.25 → ×4、force 75% → ×12。
             let scale = if force75 {
                 12
             } else {
@@ -572,7 +569,7 @@ fn clock_envelope_generic(enabled: &mut bool, volume: &mut u8, timer: &mut u32, 
 
 fn psg_level(volume: u8, high: bool) -> i32 {
     let dac = if high { volume as i32 } else { 0 };
-    // 4-bit DAC → ±0x80：Rust `/` 向零截斷，Python 用 `_trunc_div` 對齊。
+    // Python: 4-bit DAC → ±0x80：Rust `/` 向零截斷，Python 用 `_trunc_div` 對齊。
     (dac * 2 - 15) * 0x80 / 15
 }
 

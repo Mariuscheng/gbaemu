@@ -1,0 +1,125 @@
+name: Rust lint
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CLIPPY_CONF_DIR: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: |
+          cargo fmt --manifest-path crates/gbaemu-core/Cargo.toml --check
+          cargo fmt --manifest-path crates/gbaemu-python/Cargo.toml --check
+
+      - name: Clippy
+        run: |
+          cargo clippy --manifest-path crates/gbaemu-core/Cargo.toml --all-targets -- -D warnings
+          cargo clippy --manifest-path crates/gbaemu-python/Cargo.toml --all-targets -- -D warnings
+
+      - name: Code comment policy
+        run: |
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          TAGS = ("GBATEK", "mGBA", "suite", "Python", "HARDWARE", "SAFETY")
+          TAG_RE = re.compile(r"^\s*//(?!/|!)\s*(?:" + "|".join(TAGS) + r"|TODO\([^)]+\)):")
+          SUPPRESS_RE = re.compile(r"\b(?:allow|expect)\s*\(")
+
+
+          def comment_start(line: str) -> tuple[int, str]:
+              index = 0
+              while index < len(line):
+                  char = line[index]
+                  if char == '"':
+                      index += 1
+                      while index < len(line):
+                          if line[index] == "\\":
+                              index += 2
+                              continue
+                          if line[index] == '"':
+                              index += 1
+                              break
+                          index += 1
+                      continue
+                  if char == "'":
+                      if index + 2 < len(line) and line[index + 2] == "'" and line[index + 1] != "\\":
+                          index += 3
+                          continue
+                      if index + 3 < len(line) and line[index + 1] == "\\" and line[index + 3] == "'":
+                          index += 4
+                          continue
+                      index += 1
+                      continue
+                  if char == "/" and index + 1 < len(line):
+                      nxt = line[index + 1]
+                      if nxt == "/":
+                          return index, "//"
+                      if nxt == "*":
+                          return index, "/*"
+                  index += 1
+              return -1, ""
+
+
+          errors = []
+          files = [
+              item.decode()
+              for item in subprocess.check_output(["git", "ls-files", "-z", "--", "*.rs"]).split(b"\0")
+              if item
+          ]
+          for name in files:
+              tagged_indent = None
+              for lineno, line in enumerate(Path(name).read_text(encoding="utf-8").splitlines(), 1):
+                  if SUPPRESS_RE.search(line):
+                      errors.append((name, lineno, "allow/expect is forbidden; refactor instead"))
+                  if not line.strip():
+                      tagged_indent = None
+                      continue
+                  pos, kind = comment_start(line)
+                  if pos < 0:
+                      tagged_indent = None
+                      continue
+                  if kind == "/*":
+                      tagged_indent = None
+                      errors.append((name, lineno, "block comment /* */ is forbidden"))
+                      continue
+                  comment = line[pos:]
+                  if not line[:pos].strip():
+                      if comment.startswith(("///", "//!")):
+                          tagged_indent = None
+                          continue
+                      indent = len(line) - len(line.lstrip())
+                      if TAG_RE.match(comment):
+                          tagged_indent = indent
+                          continue
+                      if tagged_indent is not None and indent == tagged_indent:
+                          continue
+                      errors.append((name, lineno, "code comment must start with an allowed tag"))
+                  else:
+                      tagged_indent = None
+                      errors.append((name, lineno, "inline trailing code comment is forbidden"))
+
+          for name, lineno, message in errors:
+              print(f"::error file={name},line={lineno}::{message}")
+          print(f"code-comment policy: {len(errors)} violation(s) across {len(files)} file(s)")
+          sys.exit(1 if errors else 0)
+          PY

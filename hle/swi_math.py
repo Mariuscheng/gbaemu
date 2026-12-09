@@ -1,14 +1,9 @@
 """BIOS SWI 的純數學／查表 helper（GBATEK 第 16 章）。
 
-這些函式原本定義在 ``pygba/core/bios.py``，已由真 BIOS 輸出對照驗證：
-
 * ``sdiv``：Div 的向零截斷、餘數符號同被除數。
-* ``biostan``／``biosatan2``：ArcTan／ArcTan2 的真 BIOS 多項式與象限演算法。
+* ``biostan``／``biosatan2``：ArcTan／ArcTan2 的多項式與象限演算法。
 * ``q8``／``SINTAB``：BgAffineSet／ObjAffineSet 的 Q8 正弦表與四捨六入。
-* ``midi_val``：MidiKey2Freq 的 BIOS 查表。
-
-新 ``gbaemu`` 的 HLE SWI 實作（Phase 3）直接使用此模組；舊 ``pygba`` 的
-``bios.py`` 也改成 import 這裡，避免同一套數值邏輯存在兩份。
+* ``midi_val``：MidiKey2Freq 的頻率查表。
 """
 
 from __future__ import annotations
@@ -53,10 +48,7 @@ def _build_sintab() -> tuple[int, ...]:
     SINTAB[16]=97、[32]=181、[64]=256、[80]=236、[224]=-182（floor 語意）。
     """
 
-    return tuple(
-        int(math.floor(math.sin(i * 2.0 * math.pi / 256.0) * 256.0))
-        for i in range(256)
-    )
+    return tuple(int(math.floor(math.sin(i * 2.0 * math.pi / 256.0) * 256.0)) for i in range(256))
 
 
 SINTAB = _build_sintab()
@@ -153,7 +145,7 @@ def biosatan2_parts(x: int, y: int) -> tuple[int, int]:
             return (0xC000 - result) & 0xFFFFFFFF, r1
         result, r1 = atan(r3, x)  # 0x58e：0x10000 + atan(y/x)
         return (0x10000 + result) & 0xFFFFFFFF, r1
-    # y<0, x<=0
+    # 象限：y<0 且 x<=0
     if -x > -y:  # 0x562 路徑
         result, r1 = atan(r3, x)
         return (0x8000 + result) & 0xFFFFFFFF, r1

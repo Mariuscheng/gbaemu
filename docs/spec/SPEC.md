@@ -1,27 +1,33 @@
 # GBA 模擬器與 RL 介面設計規格（Struct 完整版）
 
-**文件狀態：** Draft 0.5
-**目標語言：** CPython 3.11+
+**文件狀態：** Draft 0.5（設計契約；現行 API 簽名與範例請併閱 [`docs/API.md`](../API.md)，各文件分工見 [`docs/README.md`](../README.md)）
+**目標語言：** CPython 3.11+（reference 與公開 API）＋ Rust 2024（native core，見 [`NATIVE_CORE.md`](../architecture/NATIVE_CORE.md)）
 **硬體資料來源：** GBATEK
 **API 設計參考：** PyBoy 的公開 Python 介面概念；不使用 PyBoy 原始碼、內部實作、文件原文或其程式碼片段
 **預期用途：** 可測試的 GBA 相容性研究、除錯、工具開發，以及未來的強化學習（RL）環境
 **本版變更（0.5）：** 新增 3.6 節「時序模型」：時鐘／frame 常數（1232 cycles/line、280,896 cycles/frame）、S／N／I／C 定義、ARM／THUMB 指令週期表、記憶體存取成本與 WAITCNT、PPU／DISPSTAT 事件 cycle、IRQ／DMA／timer 時序、TimingMode 語意與 Phase 2/3 驗收條件
-**前版變更（0.4）：** 套件結構改為「專案根目錄 = `gbaemu` 套件根」，移除內層 `gbaemu/`；第 4 章樹狀圖、範例路徑與 `TODO.md` 的執行指令同步調整；5.4 的 `EventStream.poll()` 排序語意改為「非遞減、同 cycle 依 emit 順序」
+**前版變更（0.4）：** 套件結構改為「專案根目錄 = `gbaemu` 套件根」，移除內層 `gbaemu/`；第 4 章樹狀圖、範例路徑與本機 TODO 的執行指令同步調整；5.4 的 `EventStream.poll()` 排序語意改為「非遞減、同 cycle 依 emit 順序」
 **前版變更（0.3）：** 啟動策略改為進階 HLE 為預設（`BootMode.HLE_ADVANCED`）；新增 2.1 節 HLE 契約（post-boot state、SWI 0x00–0x2A 功能表、BIOS 讀取保護、HLE 自我驗證；REQUIRE_BIOS 僅 legacy）；套件結構加入 `hle/` 模組
 **前版變更（0.2）：** 新增第 5 章「公共資料結構（struct 定義）」；補完 API 契約；修正 Game Pak 視窗、VRAM 分界、8-bit 寫入與 EEPROM 位址等硬體細節；加入 Harness 執行規則與各 Phase 驗收條件
 
 ---
 
-## 0. 給 Harness 的執行規則
+## 0. 實作與 Clean-Room 紀律
 
-本文件是交給 coding agent（DeepSeek Harness / DeepSeek 4.1 Flash）逐 Phase 實作的規格。實作時必須遵守：
+本文件定義 `gbaemu` 的硬體行為、公共型別契約與驗收標準（工程品質與 lint 門禁另見
+[`AGENTS.md`](../../AGENTS.md)）。實作時須遵守：
 
-1. **範圍紀律。** 只實作本文件明確要求的內容。文件未定義的行為，不要自行擴充；將疑問記錄到 `TODO.md` 的 "Open Questions" 段落，並選擇最保守（不改變硬體語意）的方案。
-2. **每項改動要有測試。** 新增任何 struct、方法或硬體行為時，必須同時新增最小單元測試。禁止只改實作不加測試。
-3. **型別契約不可漂移。** 第 5 章的公共型別是唯一權威定義（single source of truth）。其他章節引用這些名稱，不得重複定義或私下改名。
-4. **Phase 順序。** 按第 9 章順序實作。每完成一個 Phase，執行全部測試、更新 `TODO.md`、回報已完成與未完成項目，才開始下一個 Phase。
-5. **原始碼註解必須標記 GBATEK 章節** 對應每個非直觀硬體行為，以註解形式引用（如 `# GBATEK: LCD Registers - DISPSTAT`），不得複製 GBATEK 原文段落。
-6. **clean-room。** 不得複製 PyBoy 或任何第三方模擬器的程式碼、測試資產、文件段落。所有程式自行撰寫。
+1. **範圍紀律。** 以本文件明確定義的硬體語意與契約為準；未定義的行為不任意臆測，
+   採最保守（不破壞硬體語意）方案並記錄待驗證項目。
+2. **每項改動要有測試。** 新增任何 struct、方法或硬體行為時，須同步補上最小單元測試
+   與雙 backend differential 驗證。
+3. **型別契約不可漂移。** 第 5 章的公共型別（實作於 `api_types.py`）是唯一權威定義
+   （single source of truth），不得重複定義或私下改名。
+4. **分階段驗收。** 依第 9 章里程碑推進，確認測試與靜態門禁全數通過後再進入下一階段。
+5. **原始碼註解標記來源。** 每個非直觀硬體行為以具名 tag 引用來源（如
+   `// GBATEK: LCD Registers - DISPSTAT` 或 `# GBATEK: ...`），不得複製 GBATEK 原文段落。
+6. **clean-room。** 不得複製 PyBoy 或任何第三方模擬器的程式碼、測試資產或文件段落；
+   所有程式碼皆自行撰寫。
 
 ---
 
@@ -74,13 +80,13 @@ class PostBootState:
     sp_usr: int = 0x03007F00
     sp_irq: int = 0x03007FA0
     sp_svc: int = 0x03007FE0
-    mode: int = 0x1F              # System mode
+    mode: int = 0x1F  # System mode
     pc: int = 0x08000000
     thumb: bool = False
     header_src: int = 0x08000000
     header_dst: int = 0x02000000
     header_size: int = 0xC0
-    clear_irq_check: int = 0x03007FF8   # 與 0x03007FFC 一併清零
+    clear_irq_check: int = 0x03007FF8  # 與 0x03007FFC 一併清零
 ```
 
 #### 2.1.2 SWI dispatch table
@@ -192,13 +198,13 @@ CPU 的**內部可變狀態**（snapshot 用）與**對外唯讀觀測** `CPUSta
 # cpu/registers.py — 內部可變狀態（此為示意，欄位以實作為準）
 @dataclass(slots=True)
 class Arm7CoreState:
-    regs: list[int]                 # r0-r15，index 0-15
+    regs: list[int]  # r0-r15，index 0-15
     cpsr: int
     spsr: int
     banked: dict[int, tuple[int, int]]  # mode -> (r13, r14)
     banked_spsr: dict[int, int]
-    pipeline: list[int]             # 內部 pipeline 暫存
-    halted: bool                    # HALT 狀態，等待中斷
+    pipeline: list[int]  # 內部 pipeline 暫存
+    halted: bool  # HALT 狀態，等待中斷
 ```
 
 ### 3.3 PPU、顯示模式與時序
@@ -240,41 +246,45 @@ Timer 模組需支援四個 16-bit 計時器、reload value、prescaler、cascad
 # devices/dma.py
 @dataclass(slots=True)
 class DmaChannelState:
-    channel: int              # 0-3
-    source: int               # 32-bit 來源位址
-    dest: int                 # 32-bit 目的位址（內部遞增後的目前值）
-    word_count: int           # 剩餘傳輸數
-    control: int              # DMA_CNT_H 原始值
+    channel: int  # 0-3
+    source: int  # 32-bit 來源位址
+    dest: int  # 32-bit 目的位址（內部遞增後的目前值）
+    word_count: int  # 剩餘傳輸數
+    control: int  # DMA_CNT_H 原始值
     active: bool
     irq_enable: bool
+
 
 # devices/timers.py
 @dataclass(slots=True)
 class TimerState:
-    index: int                # 0-3
-    counter: int              # 目前計數（0-65535）
-    reload: int               # reload value（0-65535）
-    control: int              # TMxCNT 原始值
+    index: int  # 0-3
+    counter: int  # 目前計數（0-65535）
+    reload: int  # reload value（0-65535）
+    control: int  # TMxCNT 原始值
     prescaler: int
     cascade: bool
     irq_enable: bool
-    ticks_pending: int         # 週期累積（套用 prescaler 前）
+    ticks_pending: int  # 週期累積（套用 prescaler 前）
+
 
 # devices/interrupts.py
 @dataclass(slots=True)
 class InterruptState:
     ime: int
     ie: int
-    _if: int                  # IF latch
-    irqs_pending_mask: int     # 裝置已拉起、尚未被 CPU acknowledge 的位元
+    _if: int  # IF latch
+    irqs_pending_mask: int  # 裝置已拉起、尚未被 CPU acknowledge 的位元
+
 
 # devices/keypad.py
 @dataclass(slots=True)
 class KeypadState:
-    keyinput: int             # 反映目前按鍵（active-low）
+    keyinput: int  # 反映目前按鍵（active-low）
     keycnt: int
     keycnt_irq_enable: bool
     keycnt_condition_all: bool  # True = AND 邏輯，False = OR 邏輯
+
 
 # video/ppu.py
 @dataclass(slots=True)
@@ -282,10 +292,10 @@ class PpuState:
     dispstat: int
     vcount: int
     dispcnt: int
-    scanline: int             # 0-227
+    scanline: int  # 0-227
     in_vblank: bool
     in_hblank: bool
-    frame: int                # 已完成 frame 數
+    frame: int  # 已完成 frame 數
 ```
 
 ### 3.5 音訊、輸入與 cartridge
@@ -368,7 +378,7 @@ ROM header 分析只負責辨識和報告，不應自動下載任何內容。
 > 注意：上表是 ARM7TDMI 的基準值；GBA 的 GamePak 是 16-bit bus，且有 prefetch
 > 與 128 KiB 邊界規則，實際 totals 會與上表不同。實作以 §3.6.5 的 bus 成本逐項
 > 加總（fetch＋資料存取＋internal），與上表的差異用硬體測試 ROM 校準，並記錄於
-> `TODO.md` 的 Open Questions。
+> 本機 TODO 的 Open Questions。
 
 #### 3.6.4 指令週期（THUMB）
 
@@ -453,7 +463,7 @@ DISPSTAT（`0x04000004`）欄位：
 
 - 寫 DISPSTAT 只能改 bits 3-5 與 8-15；讀回 bits 0-2 是即時狀態。
 - VCount match 在該線內維持為 1；IRQ 於該線開始時拉起（enable bit5）。
-- HBlank IRQ 範圍：GBATEK 的 DISPSTAT 章節稱 hidden lines 也產生 HBlank 條件，LCD timing 章節則註明 VBlank 期間不產生 HBlank IRQ。本規格暫採「flag 每條線切換、IRQ 只在可見線 0-159 產生」，Phase 2 以硬體測試 ROM 驗證；若不符再更新本節並記錄於 `TODO.md`。
+- HBlank IRQ 範圍：GBATEK 的 DISPSTAT 章節稱 hidden lines 也產生 HBlank 條件，LCD timing 章節則註明 VBlank 期間不產生 HBlank IRQ。本規格暫採「flag 每條線切換、IRQ 只在可見線 0-159 產生」，Phase 2 以硬體測試 ROM 驗證；若不符再更新本節並記錄於本機 TODO。
 
 #### 3.6.7 IRQ 時序
 
@@ -553,12 +563,14 @@ Phase 1 的「每指令 1 cycle」是暫行近似；Phase 2 必須換成 §3.6.3
 
 專案根目錄本身就是 `gbaemu` 套件（沒有內層 `gbaemu/`），因此 `import gbaemu`
 需要把專案根目錄的**上一層**放進 `sys.path`，`python -m gbaemu` 也要從上一層
-啟動。`tests/`、`docs/`、`test-rom/`、`docs/gbatek-gba-specs/` 等開發資產與套件共用
-同一目錄，但不屬於公開 API；`tests/gbaemu/` 的測試以 `gbaemu.tests.gbaemu.*`
-匯入，`tests/conftest.py` 讓舊 `pygba` 與 `tests/reference/gba_cpu` 匯入並存。
+啟動。`docs/` 與套件共用同一目錄，但唔屬於公開 API；`tests/`、`test-rom/`、
+GBATEK 本地鏡像、dev tools 同 probes 只留本機開發樹。本機 `tests/gbaemu/` 的
+測試以 `gbaemu.tests.gbaemu.*` 匯入，`tests/conftest.py` 讓舊 `pygba` 與
+`tests/reference/gba_cpu` 匯入並存。
 
 發布成 wheel 時，`pyproject.toml` 以 `package-dir = { gbaemu = "." }` 把專案根
-映射成 `site-packages/gbaemu/`，只打包程式碼；ROM／BIOS／測試／文件留在開發樹。
+映射成 `site-packages/gbaemu/`，只打包程式碼；ROM／BIOS／測試同本機開發資產
+留在開發樹。
 `main.py` 是使用者工作目錄的主程式（`from gbaemu import GbaApp`），不屬於套件
 必要內容；安裝與 import 優先序詳見 `docs/guides/PACKAGING.md`。
 
@@ -573,32 +585,38 @@ Phase 1 的「每指令 1 cycle」是暫行近似；Phase 2 必須換成 §3.6.3
 ```python
 from enum import Enum
 
+
 class TimingMode(Enum):
-    FUNCTIONAL = "functional"   # instruction/block 為單位，週期近似
-    TIMED = "timed"            # 依 bus、DMA、PPU、timer 事件計算 cycle
-    TRACE = "trace"             # timed + 可重播事件流（差異測試用）
+    FUNCTIONAL = "functional"  # instruction/block 為單位，週期近似
+    TIMED = "timed"  # 依 bus、DMA、PPU、timer 事件計算 cycle
+    TRACE = "trace"  # timed + 可重播事件流（差異測試用）
+
 
 class VideoMode(Enum):
-    OFF = "off"                # 不產生 framebuffer，RL 高速模式
+    OFF = "off"  # 不產生 framebuffer，RL 高速模式
     FRAMEBUFFER = "framebuffer"  # 產生 240x160 framebuffer
+
 
 class AudioMode(Enum):
     DISABLED = "disabled"
     BUFFERED = "buffered"
 
+
 class BootMode(Enum):
-    HLE_ADVANCED = "hle_advanced"    # 進階 HLE：預設，完整 SWI 功能表（見 2.1）
+    HLE_ADVANCED = "hle_advanced"  # 進階 HLE：預設，完整 SWI 功能表（見 2.1）
     TEST_ROM_ONLY = "test_rom_only"  # 最小驗證路徑，不進 BIOS 流程
-    REQUIRE_BIOS = "require_bios"    # legacy／optional differential；production 不使用
+    REQUIRE_BIOS = "require_bios"  # legacy／optional differential；production 不使用
+
 
 class SaveType(Enum):
     NONE = "none"
-    SRAM = "sram"             # 32 KiB（最大 64 KiB）
-    FLASH_64K = "flash_64k"    # 64 KiB SST/Macronix
+    SRAM = "sram"  # 32 KiB（最大 64 KiB）
+    FLASH_64K = "flash_64k"  # 64 KiB SST/Macronix
     FLASH_128K = "flash_128k"  # 128 KiB
     EEPROM_512B = "eeprom_512b"
     EEPROM_8K = "eeprom_8k"
-    DETECT = "detect"          # 由 cartridge 模組自動偵測
+    DETECT = "detect"  # 由 cartridge 模組自動偵測
+
 
 class Button(Enum):
     A = "a"
@@ -611,6 +629,7 @@ class Button(Enum):
     DOWN = "down"
     R = "r"
     L = "l"
+
 
 class EventKind(Enum):
     FRAME_BOUNDARY = "frame_boundary"
@@ -625,6 +644,7 @@ class EventKind(Enum):
     WATCHPOINT_WRITE = "watchpoint_write"
     HALT = "halt"
     CARTRIDGE_SAVE_WRITE = "cartridge_save_write"
+
 
 class MemoryRegionKind(Enum):
     BIOS = "bios"
@@ -645,6 +665,7 @@ class MemoryRegionKind(Enum):
 from dataclasses import dataclass, field
 from pathlib import Path
 
+
 @dataclass(frozen=True, slots=True)
 class EmulatorConfig:
     bios_path: Path | None = None
@@ -652,9 +673,9 @@ class EmulatorConfig:
     timing: TimingMode = TimingMode.FUNCTIONAL
     video: VideoMode = VideoMode.FRAMEBUFFER
     audio: AudioMode = AudioMode.DISABLED
-    deterministic: bool = True   # 預設開啟；False 僅供實驗
+    deterministic: bool = True  # 預設開啟；False 僅供實驗
     seed: int = 0
-    hle_strict: bool = True     # True：未支援 SWI raise；False：記錄事件後 no-op（見 2.1.2）
+    hle_strict: bool = True  # True：未支援 SWI raise；False：記錄事件後 no-op（見 2.1.2）
 
     def validate(self) -> None:
         """在 Emulator 建構時呼叫；違反契約 raise InvalidConfigError。"""
@@ -677,18 +698,19 @@ class EmulatorConfig:
 ```python
 @dataclass(frozen=True, slots=True)
 class StepResult:
-    cycles_executed: int                # 實際執行的 cycle 數（<= 請求值）
-    cycles_remaining: int               # 因 halt/breakpoint 提前停止而未執行的部分
-    halted: bool                        # CPU 進入 HALT（等待中斷）
-    breakpoint_hit: int | None           # 觸發的 breakpoint id，無則 None
-    events: tuple["EmulatorEvent", ...] # 本次執行期間發生的對外事件
+    cycles_executed: int  # 實際執行的 cycle 數（<= 請求值）
+    cycles_remaining: int  # 因 halt/breakpoint 提前停止而未執行的部分
+    halted: bool  # CPU 進入 HALT（等待中斷）
+    breakpoint_hit: int | None  # 觸發的 breakpoint id，無則 None
+    events: tuple["EmulatorEvent", ...]  # 本次執行期間發生的對外事件
+
 
 @dataclass(frozen=True, slots=True)
 class FrameResult:
     frame_index: int
-    cycles: int                         # 本 frame 消耗的 cycle 數
+    cycles: int  # 本 frame 消耗的 cycle 數
     vblank_started: bool
-    irq_pending: int                    # 執行結束時 IF 內未處理位元
+    irq_pending: int  # 執行結束時 IF 內未處理位元
     halted: bool
     events: tuple["EmulatorEvent", ...]
 ```
@@ -706,12 +728,12 @@ class FrameResult:
 @dataclass(frozen=True, slots=True)
 class EmulatorEvent:
     kind: EventKind
-    cycle: int                     # 事件發生時的總 cycle 數
+    cycle: int  # 事件發生時的總 cycle 數
     frame_index: int
-    scanline: int | None           # PPU 相關事件必填，其他為 None
-    channel: int | None            # DMA/timer 事件：通道編號
-    address: int | None            # breakpoint/watchpoint/save 事件：觸發位址
-    value: int | None              # write 類事件：寫入值
+    scanline: int | None  # PPU 相關事件必填，其他為 None
+    channel: int | None  # DMA/timer 事件：通道編號
+    address: int | None  # breakpoint/watchpoint/save 事件：觸發位址
+    value: int | None  # write 類事件：寫入值
 ```
 
 契約說明：
@@ -725,13 +747,15 @@ class EmulatorEvent:
 @dataclass(frozen=True, slots=True)
 class CPUState:
     """對外唯讀 CPU 快照。regs 為 r0-r15，r15 為架構上可理解的 PC。"""
-    regs: tuple[int, ...]      # 長度 16
+
+    regs: tuple[int, ...]  # 長度 16
     cpsr: int
     spsr: int
     thumb: bool
-    mode: int                  # CPSR mode 位（0x10-0x1F）
+    mode: int  # CPSR mode 位（0x10-0x1F）
     halted: bool
-    cycles: int                # 總執行 cycle 數
+    cycles: int  # 總執行 cycle 數
+
 
 @dataclass(frozen=True, slots=True)
 class MemoryRegionInfo:
@@ -754,9 +778,9 @@ class MemoryRegionInfo:
 # timing.py — 內部使用，不對外暴露
 @dataclass(frozen=True, slots=True)
 class ScheduledEvent:
-    cycle: int      # 觸發的絕對 cycle 數
-    sequence: int    # 同 cycle 的穩定排序用序號
-    action: str     # 內部事件識別碼（由 scheduler 解析）
+    cycle: int  # 觸發的絕對 cycle 數
+    sequence: int  # 同 cycle 的穩定排序用序號
+    action: str  # 內部事件識別碼（由 scheduler 解析）
 
     def __lt__(self, other: "ScheduledEvent") -> bool:
         return (self.cycle, self.sequence) < (other.cycle, other.sequence)
@@ -823,31 +847,43 @@ payload 內容（`SnapshotState`，各子系統依次序列化，每段前綴 `4
 ```python
 from typing import ClassVar, Literal
 
+
 @dataclass(frozen=True, slots=True)
 class MemoryRange:
     """RAM observation 白名單條目。"""
+
     name: str
     address: int
     size: int
+
 
 @dataclass(frozen=True, slots=True)
 class ObservationConfig:
     source: Literal["screen", "memory", "hybrid"] = "screen"
     grayscale: bool = True
-    resize: tuple[int, int] | None = (84, 84)   # (height, width)
+    resize: tuple[int, int] | None = (84, 84)  # (height, width)
     memory_ranges: tuple[MemoryRange, ...] = ()
+
 
 @dataclass(frozen=True, slots=True)
 class ActionSpec:
     mode: Literal["buttons", "discrete", "multi_binary"]
     # multi_binary / buttons 的固定 bit 順序（bit 0 = A）：
     button_order: ClassVar[tuple[Button, ...]] = (
-        Button.A, Button.B, Button.SELECT, Button.START,
-        Button.RIGHT, Button.LEFT, Button.UP, Button.DOWN,
-        Button.R, Button.L,
+        Button.A,
+        Button.B,
+        Button.SELECT,
+        Button.START,
+        Button.RIGHT,
+        Button.LEFT,
+        Button.UP,
+        Button.DOWN,
+        Button.R,
+        Button.L,
     )
     # discrete 模式：每個動作對應一組按鍵（互斥）。
     discrete_sets: tuple[tuple[Button, ...], ...] = ()
+
 
 @dataclass(frozen=True, slots=True)
 class GBAEnvConfig:
@@ -862,18 +898,44 @@ class GBAEnvConfig:
 ```python
 # errors.py
 class GbaEmuError(Exception): ...
+
+
 class InvalidConfigError(GbaEmuError): ...
-class RomInvalidError(GbaEmuError): ...          # 太小、header 無效
+
+
+class RomInvalidError(GbaEmuError): ...  # 太小、header 無效
+
+
 class BiosMissingError(GbaEmuError): ...
+
+
 class BiosChecksumError(GbaEmuError): ...
+
+
 class UnsupportedSaveTypeError(GbaEmuError): ...
-class HleUnsupportedSwiError(GbaEmuError): ...   # SWI 0x1A-0x2A 未文件化 / 0x2B+ 無效（見 2.1.2）
+
+
+class HleUnsupportedSwiError(GbaEmuError): ...  # SWI 0x1A-0x2A 未文件化 / 0x2B+ 無效（見 2.1.2）
+
+
 class ReadOnlyMemoryError(GbaEmuError): ...
+
+
 class BreakpointError(GbaEmuError): ...
+
+
 class SnapshotError(GbaEmuError): ...
+
+
 class SnapshotCorruptError(SnapshotError): ...
+
+
 class SnapshotVersionError(SnapshotError): ...
+
+
 class SnapshotRomMismatchError(SnapshotError): ...
+
+
 class SnapshotConfigMismatchError(SnapshotError): ...
 ```
 
@@ -901,9 +963,9 @@ try:
 
     result = emu.step_frame(render=False)
     frame = result.frame_index
-    pixels = emu.video.read_frame(copy=True)      # bytes, 240*160*3
+    pixels = emu.video.read_frame(copy=True)  # bytes, 240*160*3
     ram_value = emu.memory.read_u8(0x02000000)
-    cpu = emu.cpu.state()                          # CPUState
+    cpu = emu.cpu.state()  # CPUState
     events = emu.events.poll()
 finally:
     emu.close()
@@ -974,12 +1036,15 @@ class InputPort:
     def release(self, *buttons: Button) -> None: ...
     def clear(self) -> None: ...
 
+
 class VideoView:
     width: int = 240
     height: int = 160
+
     def read_frame(self, *, copy: bool = True) -> bytes: ...
-    def read_scanline(self, line: int) -> bytes: ...   # 240*3 bytes
-    def read_frame_array(self) -> "numpy.ndarray": ... # (160,240,3) uint8
+    def read_scanline(self, line: int) -> bytes: ...  # 240*3 bytes
+    def read_frame_array(self) -> "numpy.ndarray": ...  # (160,240,3) uint8
+
 
 class EventStream:
     def poll(self) -> tuple[EmulatorEvent, ...]: ...

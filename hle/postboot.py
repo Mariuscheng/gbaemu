@@ -2,14 +2,6 @@
 
 規格 2.1.1。實作只依 GBATEK 文件化行為（BIOS Default Settings／Interrupt
 default memory usage），不反組譯或內嵌 Nintendo BIOS。
-
-Phase 0 刻意不套用下列「真 BIOS 也會留下」的狀態，因為規格 2.1.1 未列出且
-需要 Phase 1/2 的 CPU／I/O 基礎設施；已記錄於 ``TODO.md`` 的 Open Questions：
-
-* r3 = BIOS checksum ``0xBAAE187F``（既有 ``pygba/core/bios.py`` 經真 BIOS 對照）
-* r14 = ``0x08000000``
-* POSTFLG（``0x04000300``）= 1
-* DISPCNT forced blank（``0x04000000`` = 0x0080）
 """
 
 from __future__ import annotations

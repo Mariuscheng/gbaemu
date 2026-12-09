@@ -1,61 +1,85 @@
-# Package 形式與安裝（site-packages）
+# Package 形式、安裝與 Wheel 建置
 
-本專案的開發樹是「**專案根目錄 = `gbaemu` 套件根**」。安裝成 wheel 後，
-`site-packages/gbaemu/` 只包含模擬器程式碼；ROM、測試、文件等開發資產
-不會被安裝。`main.py` 是**主程式**，放在使用者的工作目錄，不屬於套件內容。
-
-> **公開 repo 注意（2026-11-06）**：`rom/`、`test-rom/`、legacy `pygba/`、
-> `tests/test_*.py` 與 `debug/repro/` 已移出 repo；wheel 只包含
-> `gbaemu/*` 子套件與 `_native.pyd`。
+本專案的開發樹採「**專案根目錄 = `gbaemu` 套件根**」（由 `pyproject.toml` 的
+`package-dir = { gbaemu = "." }` 映射）。打包成 wheel 安裝後，`site-packages/gbaemu/`
+只包含模擬器程式碼（與選配的 `_native` Rust extension）；ROM、測試、文件與本機工具皆
+不會被打包。
 
 ## 安裝
 
+### 1. 從原始碼安裝（純 Python backend）
+
 ```powershell
-# 從專案根目錄（有 pyproject.toml 的位置）
+# 從專案根目錄（含 pyproject.toml）
 .\venv\Scripts\python.exe -m pip install .
 
 # 需要 RL（numpy + gymnasium）
 .\venv\Scripts\python.exe -m pip install ".[rl]"
 
-# 需要 SDL3 視窗（pygame-ce）
+# 需要視窗與音訊輸出（pygame-ce）
 .\venv\Scripts\python.exe -m pip install ".[ui]"
 
-# 開發工具（pytest、pillow）
+# 開發與 lint 工具（pytest、pillow、ruff、mypy）
 .\venv\Scripts\python.exe -m pip install ".[dev]"
 ```
 
-或先建 wheel 再安裝：
+### 2. 建置純 Python Wheel（`py3-none-any`）
+
+預設 `setup.py`（未設 `GBAEMU_NATIVE_WHEEL=1`）會排除 `_native.*`，產出任何 Python 3.11+
+環境皆可安裝的純 Python wheel，執行時自動使用 Python reference backend：
 
 ```powershell
 .\venv\Scripts\python.exe -m pip wheel . --no-deps -w dist
 .\venv\Scripts\python.exe -m pip install dist\gbaemu-0.1.0-py3-none-any.whl
 ```
 
-安裝後的入口：
+### 3. 建置含 Rust Native Extension 的 Platform Wheel
 
-- `python -m gbaemu inspect-rom <rom> --json`（`gbaemu.cli:main`）
-- console script：`gbaemu inspect-rom <rom> --json`
-- `python -m gbaemu.main`（執行 `gbaemu/main.py`；ROM 路徑相對於目前工作目錄）
+需要 Rust toolchain（1.100.1+，edition 2024）與 `maturin`：
 
-## 安裝後的目錄
+```powershell
+.\venv\Scripts\python.exe -m pip install maturin wheel
+.\venv\Scripts\python.exe tools\build_wheel.py
+```
+
+`tools/build_wheel.py` 會依序執行：
+
+1. 清除殘留的 `build/`、`*.egg-info`、`dist_native/`。
+2. 以 `maturin build --release` 編譯 `crates/gbaemu-python`（PyO3 模組名 `_native`）。
+3. 將產出的 `_native.pyd`（Windows）或 `.so`／`.dylib`（Linux／macOS）複製到套件根目錄。
+4. 設定 `GBAEMU_NATIVE_WHEEL=1` 並執行 `pip wheel . --no-deps -w dist`，使 `setup.py` 的
+   `has_ext_modules()` 回傳 `True`，產出含 platform tag 與 `_native` 的 `gbaemu-*.whl`。
+
+CI 自動化定義於 `.github/workflows/wheels.yml`，會同時建置純 Python wheel 與 Windows x64
+native wheels（Python 3.11–3.14／3.14t）。
+
+## 安裝後的目錄與入口
 
 ```text
 venv/
   Lib/site-packages/
     gbaemu/
-      __init__.py  api_types.py  emulator.py  config.py  timing.py
-      cli.py  errors.py  events.py  log.py  main.py
-      audio/  bus/  cpu/  debug/  devices/  hle/  memory/  rl/  state/  video/
+      __init__.py  __main__.py  api_types.py  breakpoints.py  cli.py
+      config.py    emulator.py  errors.py     events.py       log.py
+      main.py      native.py    timing.py
+      _native.pyd  # 僅 native wheel 包含（Linux/macOS 為 .so/.dylib）
+      audio/  bus/  cpu/  devices/  hle/  memory/  rl/  state/  video/
     gbaemu-0.1.0.dist-info/
 ```
 
-**不會**安裝：`tests/`、`rom/`、`rom/bios/`、`docs/`、`docs/gbatek-gba-specs/`、
-`test-rom/`、legacy `pygba/`、`tests/reference/`、`tools/setup_legacy.py`。
-因此 ROM／BIOS 要放在使用者自己的工作目錄，並用參數指定路徑。
+**不會**安裝進 wheel：`tests/`、`rom/`、`docs/`、`crates/`、`tools/` 與任何本機私有資產。
+ROM 與選配 BIOS 需放在使用者自己的工作目錄，並以參數指定路徑。
 
-## 使用 main.py（PyBoy 風格）
+安裝後的 CLI 與入口：
 
-安裝後，在任意工作目錄建立自己的 `main.py`：
+- `gbaemu inspect-rom <rom> --json`（console script → `gbaemu.cli:main`）
+- `python -m gbaemu inspect-rom <rom> --json`
+- `python -m gbaemu.main`（ROM 路徑相對於目前工作目錄）
+
+## 安裝後快速驗證
+
+完整的 `GbaApp`、`GBAEnv` 與 `NativeEmulator` 用法請參閱 [`docs/API.md`](../API.md)。
+安裝後可在任意工作目錄測試：
 
 ```python
 from gbaemu import GbaApp
@@ -66,85 +90,40 @@ while app.tick():
 app.stop()
 ```
 
-- `window="null"`：headless；`window="SDL3"`：需要 pygame-ce 與可用顯示，失敗自動
-  退回 headless。視窗模式會 pump pygame 事件、把 framebuffer blit 到視窗，並在
-  按下關閉時讓 `tick()` 回傳 False；方向鍵／Z／X／Enter／Backspace／A／S 對應
-  GBA 按鍵。
-- `sound="100"`：啟用音訊緩衝（`AudioMode.BUFFERED`）；`None`／`0`：靜音。
-- 不需要 `bios=`：預設進階 HLE 是 canonical 啟動路徑；`bios=` 只留給使用者自備的 optional legacy／differential，不進 CI。
-- `.sav` 會寫在 ROM 旁（`<rom stem>.sav`），由 `stop(save=True)` 或
-  `cartridge_flush_to_disk()` 觸發。
+- **Backend 選擇**：`GbaApp` 預設 `GBAEMU_BACKEND=auto`（有 `gbaemu._native` 優先用
+  Rust `NativeEmulator`，沒有時自動退回 Python `Emulator`）；顯式設定
+  `GBAEMU_BACKEND=rust` 時若未安裝 native extension 會明確報錯。
+- **視窗模式**：`window="null"` 為 headless；`window="SDL3"` 需要 `pygame-ce` 與可用
+  顯示環境，開啟失敗預設會拋出 `GbaEmuError`（設定 `GBAEMU_ALLOW_HEADLESS=1` 才退回
+  headless）。
+- **BIOS 與 `.sav`**：預設以內建進階 HLE 啟動，不需真實 BIOS；`.sav` 存檔寫在 ROM 旁
+  （`<rom stem>.sav`），由 `stop(save=True)`（在有寫入時）或 `save_battery()` 寫回。
 
-倉庫根目錄的 `main.py` 是開發用主程式：它偵測到自己在「套件根」（同層有
-`__init__.py`）時，會把上一層補進 `sys.path` 最前面，優先使用工作樹而不是
-site-packages。
-
-## 使用 GBAEnv（Gymnasium）
-
-```python
-from gbaemu.rl import GBAEnv, GBAEnvConfig, ObservationConfig, ActionSpec
-
-env = GBAEnv(
-    "roms/game.gba",
-    config=GBAEnvConfig(
-        observation=ObservationConfig(source="screen", resize=(84, 84)),
-        action=ActionSpec(mode="multi_binary"),
-        frame_skip=4,
-    ),
-)
-obs, info = env.reset(seed=0)
-obs, reward, terminated, truncated, info = env.step([0] * 10)
-```
-
-`numpy` 只在 RL 觀測時需要；`gymnasium` 只在 `check_env`／spaces 時需要。
-
-## 匯入順序（開發 vs 安裝）
+## 匯入順序（開發樹 vs 已安裝環境）
 
 | 執行位置 | `import gbaemu` 解析 |
 |---|---|
-| repo root 執行 `main.py` | 偵測套件根，把 `D:\python` 插到 `sys.path` 前 → 工作樹 |
-| repo root 執行 `pytest` | pytest 的套件 root 推導把 `D:\python` 放進 `sys.path` → 工作樹 |
+| repo root 執行 `main.py` | 偵測同層有 `__init__.py`，把父目錄插入 `sys.path` 最前 → 使用工作樹 |
+| repo root 執行 `pytest` | pytest 推導套件 root → 使用工作樹 |
 | 其他目錄／已安裝環境 | `site-packages/gbaemu` |
-| 安裝後又在 repo root 直接 `python -c "import gbaemu"` | 可能失敗（父目錄不在 path）；加入 `PYTHONPATH=D:\python` 或從套件外部使用 |
+| repo root 直接 `python -c "import gbaemu"` | 可能找不到外層目錄；可設 `PYTHONPATH=<父目錄>` 或切換到其他目錄執行 |
 
-## 直接複製開發樹（不建議）
+## 版本與相容性
 
-若你要的是「把整個專案原封不動放進 site-packages」，可以把 repo 內容複製成
-`venv/Lib/site-packages/gbaemu/`：
-
-```powershell
-Copy-Item -Recurse -Force .\* venv\Lib\site-packages\gbaemu\
-```
-
-這麼做會連 `tests/`、`rom/`、`docs/`、legacy 目錄一起帶進去，且 `main.py`
-會變成 `site-packages/gbaemu/main.py`；只建議在離線研究環境使用。正式使用請用
-上面的 `pip install .`，讓 wheel 只帶程式碼，ROM／文件留在自己的工作目錄。
-
-## Native backend（規劃）
-
-效能架構見 [`NATIVE_CORE.md`](../architecture/NATIVE_CORE.md)：未來的 wheel 會包含平台專屬的
-Rust extension（PyO3／maturin，例如 `gbaemu._native`），預設使用 native
-backend；沒有對應 wheel 的 platform 在 production 明確報錯，development 可用
-純 Python reference。ROM／BIOS 仍不進 wheel；HLE 不需要真實 BIOS。
-
-## 版本與 snapshot 相容性
-
-- 套件版本在 `pyproject.toml`／`gbaemu.__version__`（目前 `0.1.0`）。
-- Snapshot 格式版本在 `state/snapshot.py` 的 `SNAPSHOT_FORMAT_VERSION`；另有
-  ROM SHA-256、config SHA-256 與 CRC-32。升級套件後若格式版本不同，
-  `SnapshotVersionError` 會拒絕載入；ROM／config 不同則分別觸發
-  `SnapshotRomMismatchError`／`SnapshotConfigMismatchError`。
-- `.sav` 格式由 `memory/savedata.py` 決定（SRAM 32 KiB、Flash 64/128 KiB、
-  EEPROM 512 B/8 KiB），與套件版本無關。
+- **套件版本**：定義於 `pyproject.toml`／`gbaemu.__version__`（目前 `0.1.0`）。
+- **Snapshot 格式**：版本定義於 `state/snapshot.py` 的 `SNAPSHOT_FORMAT_VERSION`（Rust
+  core 同步維護同一版），並驗證 ROM SHA-256、config SHA-256 與 CRC-32。版本、ROM 或
+  config 不符時分別拋出 `SnapshotVersionError`、`SnapshotRomMismatchError`、
+  `SnapshotConfigMismatchError`。
+- **`.sav` 格式**：由 `memory/savedata.py` 與 Rust `bus/savedata.rs` 決定（SRAM 32 KiB、Flash
+  64／128 KiB、EEPROM 512 B／8 KiB），與套件版本無關。
 
 ## 建置注意事項
 
-- `pyproject.toml` 用 `package-dir = { gbaemu = "." }` 把專案根映射成安裝後的
-  `gbaemu/`；`packages` 明確列出程式子套件，避免把 `tests/`、`rom/`、legacy
-  目錄打包。
-- 舊 Cython 建置腳本移到 `tools/setup_legacy.py`（只供 legacy `pygba`／`tests/reference/gba_cpu`
-  重建 `.pyd`，不參與 `gbaemu` 的 wheel 建置）。
-- 建置前若殘留 `build/lib*/gbaemu/`，請先刪除 `build/` 再重建，避免舊模組被
-  撿進 wheel。
-- wheel 不含 ROM／BIOS；`gbaemu/main.py` 會一併安裝（可用
-  `python -m gbaemu.main`），但主要入口仍是使用者工作目錄的 `main.py`。
+- `pyproject.toml` 明確列出 `packages` 且 `include-package-data = false`，避免本機測試、
+  ROM 或文件誤入 wheel。
+- `tools/build_wheel.py` 會自動清掉舊的 `build/` 與 `*.egg-info`；手動執行 `pip wheel`
+  前亦建議先移除 `build/`，避免殘留舊版檔案被打包。
+- 若曾在本機執行 `tools/build_wheel.py`，專案根目錄會留下 `_native.pyd`（已被 `.gitignore`
+  忽略）；接著手動建置純 Python wheel 時，預設 `setup.py` 會自動透過
+  `exclude_package_data` 將其排除。

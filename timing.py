@@ -54,7 +54,7 @@ class ScheduledEvent:
     sequence: int  # 同 cycle 的穩定排序用序號
     action: str  # 內部事件識別碼（由 scheduler 解析）
 
-    def __lt__(self, other: "ScheduledEvent") -> bool:
+    def __lt__(self, other: ScheduledEvent) -> bool:
         return (self.cycle, self.sequence) < (other.cycle, other.sequence)
 
 

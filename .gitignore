@@ -1,7 +1,7 @@
 # ============================================================
 # gbaemu .gitignore
-# 原則：只將「原始碼、測試、文件、打包設定」上 GitHub；
-# 本機環境、建置產物、ROM／BIOS／存檔、除錯證據一律唔上載。
+# 原則：只將「原始碼、公開文件、打包設定」上 GitHub；
+# 本機環境、建置產物、測試、開發工具、ROM／BIOS／存檔一律唔上載。
 # ============================================================
 
 # --- 使用者自備 ROM／BIOS／電池存檔（絕對唔上載）---
@@ -139,3 +139,18 @@ debug/
 # --- 測試程式碼（只留喺開發樹，唔上載）---
 tests/
 crates/gbaemu-core/src/*_tests.rs
+
+# --- 開發工具（只留 packaging 用的 build script）---
+tools/*
+!tools/build_wheel.py
+
+# --- 內部進度／工程記錄（唔上載）---
+TODO.md
+docs/architecture/MIGRATION.md
+docs/architecture/PERFORMANCE.md
+docs/architecture/TIMING.md
+docs/guides/REVERSE_ENGINEERING.md
+
+# --- 第三方 GBATEK 鏡像／遊戲截圖（唔上載）---
+docs/gbatek-gba-specs/
+docs/images/

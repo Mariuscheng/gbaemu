@@ -1,17 +1,14 @@
-//! GBA PPU timing 最小模型（G1）。
+//! GBA PPU scanline 狀態機（VCOUNT／DISPSTAT／HBlank／VBlank／IRQ 與逐線記錄）。
 //!
-//! 只實作 VCOUNT／DISPSTAT／HBlank／VBlank／IRQ flags；renderer、DMA、
-//! window/blend 尚未搬遷。Python `video/ppu.py` 仍是 reference。
+//! 像素合成由 `crate::renderer` 實作；Python `video/ppu.py` 為 reference oracle。
 
-#![forbid(unsafe_code)]
+use crate::{SnapshotReader, put_u32, put_u64};
 
-use crate::{put_u32, put_u64, SnapshotReader};
-
-pub const LINE_CYCLES: u64 = 1_232;
-pub const TOTAL_LINES: u16 = 228;
-pub const VISIBLE_LINES: u16 = 160;
-pub const FRAME_CYCLES: u64 = LINE_CYCLES * TOTAL_LINES as u64;
-pub const HBLANK_START: u64 = 1_006;
+pub(crate) const LINE_CYCLES: u64 = 1_232;
+pub(crate) const TOTAL_LINES: u16 = 228;
+pub(crate) const VISIBLE_LINES: u16 = 160;
+pub(crate) const FRAME_CYCLES: u64 = LINE_CYCLES * TOTAL_LINES as u64;
+pub(crate) const HBLANK_START: u64 = 1_006;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ppu {

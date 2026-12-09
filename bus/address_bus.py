@@ -1,17 +1,12 @@
-"""32-bit GBA 位址匯流排（Phase 0 功能骨架）。
+"""32-bit GBA 位址匯流排（Python reference 實作）。
 
 解碼與鏡像依 GBATEK「GBA Memory Map」與規格 3.1：
 
 * EWRAM 256 KiB 在 16 MiB 視窗內重複；IWRAM 32 KiB 在 16 MiB 視窗內重複。
 * Palette／OAM 1 KiB 重複；VRAM 96 KiB + 尾端 32 KiB 鏡像。
 * Game Pak ROM 的三個 32 MiB 視窗互為鏡像。
-* BIOS、ROM 唯讀；SRAM 只能 8-bit 存取。
+* BIOS、ROM 唯讀；SRAM 只能 8-bit 存取；I/O 空間委派至 ``IoRegisters``。
 * 8-bit 特殊寫入規則由 :mod:`gbaemu.memory` 各模組實作。
-
-Phase 0 尚未實作 I/O 暫存器語意：硬體路徑的 I/O 讀寫會被計數並忽略
-（不 silent 假裝成功），除錯路徑的 ``peek``/``debug_write`` 可直接看/改
-raw 1 KiB I/O 空間。Phase 2 會以既有 ``pygba/core/bus.pyx`` 的暫存器語意
-遷移取代這個 placeholder。
 """
 
 from __future__ import annotations
@@ -19,6 +14,9 @@ from __future__ import annotations
 import struct
 
 from ..api_types import MemoryRegionInfo, MemoryRegionKind
+from ..audio.sound import SoundController
+from ..devices.dma import DmaController
+from ..devices.timers import Timers
 from ..errors import ReadOnlyMemoryError
 from ..hle.bios_read_protect import hle_bios_read
 from ..memory.cartridge import Cartridge
@@ -26,9 +24,6 @@ from ..memory.oam import Oam
 from ..memory.palette import PaletteRam
 from ..memory.vram import Vram
 from ..memory.wram import Ewram, Iwram
-from ..audio.sound import SoundController
-from ..devices.dma import DmaController
-from ..devices.timers import Timers
 from ..video.ppu import Ppu
 from .access import align_address
 from .io import IoRegisters
@@ -119,9 +114,7 @@ class AddressBus:
         """Game Pak SRAM／Flash 一帶（0x0E000000 以上）係 8-bit 匯流排：
         wide access 唔可以喺 bus 層先對齊（mGBA LOAD_SRAM／STORE_SRAM）。
         冇插卡時 SRAM window 都仍然行同一規則。"""
-        return self._save_covers(address) or (
-            SRAM_BASE <= address < SRAM_BASE + SRAM_SIZE
-        )
+        return self._save_covers(address) or (SRAM_BASE <= address < SRAM_BASE + SRAM_SIZE)
 
     def read_u16(self, address: int) -> int:
         # 8-bit 匯流排：wide load 讀「原始位址」的 byte 再複製。
@@ -594,7 +587,7 @@ class AddressBus:
     def bios_present(self) -> bool:
         return self._bios is not None
 
-    def video_wait(self, address: int, width: int) -> int:
+    def video_wait(self, address: int, _width: int) -> int:
         """CPU 存取 VRAM/OAM/Palette 時的 video contention（GBATEK 02 章）。
 
         顯示控制器同時使用記憶體時插入 1 clock waitstate；HBlank 期間

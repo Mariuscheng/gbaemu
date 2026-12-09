@@ -7,9 +7,14 @@ handler（交給宿主程式決定），CLI 會呼叫 :func:`configure`。
 from __future__ import annotations
 
 import logging
+from typing import IO
 
 LOGGER_NAME = "gbaemu"
 DEFAULT_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+class _GbaemuStreamHandler(logging.StreamHandler):
+    _gbaemu_handler = True
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -20,7 +25,7 @@ def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(f"{LOGGER_NAME}.{name}")
 
 
-def configure(level: int = logging.INFO, stream=None) -> None:
+def configure(level: int = logging.INFO, stream: IO[str] | None = None) -> None:
     """安裝一個具名 handler；重複呼叫不會重複加 handler。"""
 
     logger = logging.getLogger(LOGGER_NAME)
@@ -30,10 +35,9 @@ def configure(level: int = logging.INFO, stream=None) -> None:
             handler.setLevel(level)
             return
 
-    handler = logging.StreamHandler(stream)
+    handler = _GbaemuStreamHandler(stream)
     handler.setLevel(level)
     handler.setFormatter(logging.Formatter(DEFAULT_FORMAT))
-    handler._gbaemu_handler = True  # type: ignore[attr-defined]
     logger.addHandler(handler)
     logger.propagate = False
 

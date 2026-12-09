@@ -63,6 +63,18 @@ def rgb555_to_rgb888(value: int) -> tuple[int, int, int]:
 
 
 class _TextBg:
+    bg: int
+    priority: int
+    char_base: int
+    screen_base: int
+    tiles_x: int
+    width_px: int
+    height_px: int
+    hofs: int
+    vofs: int
+    color_256: bool
+    mosaic: int
+    blocks: int
     __slots__ = (
         "bg",
         "priority",
@@ -80,6 +92,19 @@ class _TextBg:
 
 
 class _AffineBg:
+    bg: int
+    priority: int
+    char_base: int
+    screen_base: int
+    size: int
+    pa: int
+    pb: int
+    pc: int
+    pd: int
+    ref_x: int
+    ref_y: int
+    wrap: bool
+    mosaic: int
     __slots__ = (
         "bg",
         "priority",
@@ -98,6 +123,24 @@ class _AffineBg:
 
 
 class _Sprite:
+    index: int
+    x: int
+    y: int
+    w: int
+    h: int
+    priority: int
+    palette: int
+    color_256: bool
+    affine: bool
+    pa: int
+    pb: int
+    pc: int
+    pd: int
+    tile: int
+    hflip: bool
+    vflip: bool
+    mosaic: int
+    window: bool
     __slots__ = (
         "index",
         "x",
@@ -121,6 +164,35 @@ class _Sprite:
 
 
 class _RenderState:
+    vram: bytes
+    oam: bytes
+    bg_palette: list[int]
+    obj_palette: list[int]
+    text_layers: list[_TextBg]
+    affine_layers: list[_AffineBg]
+    sprites: list[_Sprite]
+    window_sprites: list[_Sprite]
+    alpha_enabled: bool
+    fade_enabled: bool
+    eva: int
+    evb: int
+    fade: int
+    fade_lut: tuple[int, ...] | None
+    bld_targets: int
+    bld_second: int
+    fade_in: bool
+    winin: int
+    winout: int
+    win0h: int
+    win0v: int
+    win1h: int
+    win1v: int
+    win0_on: bool
+    win1_on: bool
+    windows_enabled: int
+    obj_1d: bool
+    sprite_color: bytearray
+    sprite_priority: bytearray
     __slots__ = (
         "vram",
         "oam",
@@ -161,8 +233,7 @@ def _build_state(ppu, vram, palette, oam) -> _RenderState:
     state.oam = oam._data if oam is not None else b""
     palette_data = palette._data
     state.bg_palette = [
-        palette_data[index * 2] | (palette_data[index * 2 + 1] << 8)
-        for index in range(256)
+        palette_data[index * 2] | (palette_data[index * 2 + 1] << 8) for index in range(256)
     ]
     state.obj_palette = [
         palette_data[0x200 + index * 2] | (palette_data[0x200 + index * 2 + 1] << 8)
@@ -195,26 +266,26 @@ def _build_state(ppu, vram, palette, oam) -> _RenderState:
             layer.blocks = layer.tiles_x // 32
             state.text_layers.append(layer)
     if mode in (1, 2):
-        for bg in ((2,) if mode == 1 else (2, 3)):
+        for bg in (2,) if mode == 1 else (2, 3):
             if not (dispcnt & (1 << (8 + bg))):
                 continue
             cnt = regs(0x008 + bg * 2)
-            layer = _AffineBg()
-            layer.bg = bg
-            layer.priority = cnt & 0x3
-            layer.char_base = ((cnt >> 2) & 0x3) * 0x4000
-            layer.screen_base = ((cnt >> 8) & 0x1F) * 0x800
-            layer.size = _AFFINE_SIZES[(cnt >> 14) & 0x3]
+            affine = _AffineBg()
+            affine.bg = bg
+            affine.priority = cnt & 0x3
+            affine.char_base = ((cnt >> 2) & 0x3) * 0x4000
+            affine.screen_base = ((cnt >> 8) & 0x1F) * 0x800
+            affine.size = _AFFINE_SIZES[(cnt >> 14) & 0x3]
             base = 0x020 + (bg - 2) * 0x10
-            layer.pa = _s16(regs(base + 0x0))
-            layer.pb = _s16(regs(base + 0x2))
-            layer.pc = _s16(regs(base + 0x4))
-            layer.pd = _s16(regs(base + 0x6))
-            layer.ref_x = _s32(regs(base + 0x8))
-            layer.ref_y = _s32(regs(base + 0xC))
-            layer.wrap = bool(cnt & 0x2000)
-            layer.mosaic = ((mosaic & 0xF) + 1) if (cnt & 0x40) else 1
-            state.affine_layers.append(layer)
+            affine.pa = _s16(regs(base + 0x0))
+            affine.pb = _s16(regs(base + 0x2))
+            affine.pc = _s16(regs(base + 0x4))
+            affine.pd = _s16(regs(base + 0x6))
+            affine.ref_x = _s32(regs(base + 0x8))
+            affine.ref_y = _s32(regs(base + 0xC))
+            affine.wrap = bool(cnt & 0x2000)
+            affine.mosaic = ((mosaic & 0xF) + 1) if (cnt & 0x40) else 1
+            state.affine_layers.append(affine)
 
     state.sprites = []
     state.window_sprites = []
@@ -301,7 +372,6 @@ def _build_state(ppu, vram, palette, oam) -> _RenderState:
     return state
 
 
-
 def _text_buffer(state: _RenderState, layer: _TextBg) -> bytearray:
     """把一個 text BG 先解成 240x160 palette-index buffer。
 
@@ -329,7 +399,8 @@ def _text_buffer(state: _RenderState, layer: _TextBg) -> bytearray:
         x = 0
         while x < width:
             tx = src_x >> 3
-            address = screen_base + row_base + (tx // 32) * 0x800 + (tx % 32) * 2
+            # GBATEK: GBA LCD Video Controller - VRAM（BG map 回繞於 64 KiB 內，tile 越界回傳透明）
+            address = (screen_base + row_base + (tx // 32) * 0x800 + (tx % 32) * 2) & 0xFFFF
             tile = vram[address] | (vram[address + 1] << 8)
             tile_index = tile & 0x3FF
             px_start = src_x & 7
@@ -339,33 +410,35 @@ def _text_buffer(state: _RenderState, layer: _TextBg) -> bytearray:
             row_py = 7 - py if (tile & 0x0800) else py
             if color_256:
                 base = char_base + tile_index * 64 + row_py * 8
-                if tile & 0x0400:
-                    for k in range(run):
-                        value = vram[base + 7 - (px_start + k)]
-                        if value:
-                            out[y * width + x + k] = value
-                else:
-                    for k in range(run):
-                        value = vram[base + px_start + k]
-                        if value:
-                            out[y * width + x + k] = value
+                if base + 7 < 0x10000:
+                    if tile & 0x0400:
+                        for k in range(run):
+                            value = vram[base + 7 - (px_start + k)]
+                            if value:
+                                out[y * width + x + k] = value
+                    else:
+                        for k in range(run):
+                            value = vram[base + px_start + k]
+                            if value:
+                                out[y * width + x + k] = value
             else:
                 base = char_base + tile_index * 32 + row_py * 4
-                bank = (tile >> 12) << 4
-                if tile & 0x0400:  # hflip
-                    for k in range(run):
-                        px = 7 - (px_start + k)
-                        byte = vram[base + (px >> 1)]
-                        value = (byte >> ((px & 1) * 4)) & 0x0F
-                        if value:
-                            out[y * width + x + k] = bank + value
-                else:
-                    for k in range(run):
-                        px = px_start + k
-                        byte = vram[base + (px >> 1)]
-                        value = (byte >> ((px & 1) * 4)) & 0x0F
-                        if value:
-                            out[y * width + x + k] = bank + value
+                if base + 3 < 0x10000:
+                    bank = (tile >> 12) << 4
+                    if tile & 0x0400:  # hflip
+                        for k in range(run):
+                            px = 7 - (px_start + k)
+                            byte = vram[base + (px >> 1)]
+                            value = (byte >> ((px & 1) * 4)) & 0x0F
+                            if value:
+                                out[y * width + x + k] = bank + value
+                    else:
+                        for k in range(run):
+                            px = px_start + k
+                            byte = vram[base + (px >> 1)]
+                            value = (byte >> ((px & 1) * 4)) & 0x0F
+                            if value:
+                                out[y * width + x + k] = bank + value
             x += run
             src_x += run
             if src_x >= width_px:
@@ -373,9 +446,15 @@ def _text_buffer(state: _RenderState, layer: _TextBg) -> bytearray:
     return out
 
 
-def _blit_single_text(state: _RenderState, layer: _TextBg, buffer: bytearray,
-                      pixels: bytearray, backdrop: int,
-                      y0: int = 0, y1: int = HEIGHT) -> None:
+def _blit_single_text(
+    state: _RenderState,
+    _layer: _TextBg,
+    buffer: bytearray,
+    pixels: bytearray,
+    _backdrop: int,
+    y0: int = 0,
+    y1: int = HEIGHT,
+) -> None:
     """單一 text BG、無 window/OBJ/alpha 的快速輸出（可只畫 y0..y1 行）。"""
 
     palette = state.bg_palette
@@ -392,7 +471,7 @@ def _blit_single_text(state: _RenderState, layer: _TextBg, buffer: bytearray,
             rgb_lut.append(bytes(((r << 3) | (r >> 2), (g << 3) | (g >> 2), (b << 3) | (b >> 2))))
     start = y0 * WIDTH
     end = y1 * WIDTH
-    pixels[start * 3:end * 3] = b"".join(rgb_lut[color] for color in buffer[start:end])
+    pixels[start * 3 : end * 3] = b"".join(rgb_lut[color] for color in buffer[start:end])
 
 
 def _text_pixel(state: _RenderState, layer: _TextBg, x: int, y: int):
@@ -406,7 +485,8 @@ def _text_pixel(state: _RenderState, layer: _TextBg, x: int, y: int):
     block = (tx // 32) + (ty // 32) * layer.blocks
     map_offset = block * 0x800 + ((ty % 32) * 32 + (tx % 32)) * 2
     vram = state.vram
-    address = layer.screen_base + map_offset
+    # GBATEK: GBA LCD Video Controller - VRAM（BG map 回繞於 64 KiB 內，tile 越界回傳透明）
+    address = (layer.screen_base + map_offset) & 0xFFFF
     tile = vram[address] | (vram[address + 1] << 8)
     px, py = sx % 8, sy % 8
     tile_index = tile & 0x3FF
@@ -415,13 +495,19 @@ def _text_pixel(state: _RenderState, layer: _TextBg, x: int, y: int):
             px = 7 - px
         if tile & 0x0800:
             py = 7 - py
-        value = vram[layer.char_base + tile_index * 64 + py * 8 + px]
+        tile_addr = layer.char_base + tile_index * 64 + py * 8 + px
+        if tile_addr >= 0x10000:
+            return None
+        value = vram[tile_addr]
         return value or None
     if tile & 0x0400:
         px = 7 - px
     if tile & 0x0800:
         py = 7 - py
-    byte = vram[layer.char_base + tile_index * 32 + py * 4 + px // 2]
+    tile_addr = layer.char_base + tile_index * 32 + py * 4 + px // 2
+    if tile_addr >= 0x10000:
+        return None
+    byte = vram[tile_addr]
     value = (byte >> ((px & 1) * 4)) & 0x0F
     if value == 0:
         return None
@@ -445,10 +531,13 @@ def _affine_pixel(state: _RenderState, layer: _AffineBg, x: int, y: int):
         sx, sy = tex_x, tex_y
     vram = state.vram
     map_offset = (sy // 8) * (size // 8) + (sx // 8)
-    tile = vram[layer.screen_base + map_offset]
-    value = vram[layer.char_base + tile * 64 + (sy % 8) * 8 + (sx % 8)]
+    # GBATEK: GBA LCD Video Controller - VRAM（BG map 回繞於 64 KiB 內，tile 越界回傳透明）
+    tile = vram[(layer.screen_base + map_offset) & 0xFFFF]
+    tile_addr = layer.char_base + tile * 64 + (sy % 8) * 8 + (sx % 8)
+    if tile_addr >= 0x10000:
+        return None
+    value = vram[tile_addr]
     return value or None
-
 
 
 def _build_sprite_buffer(state: _RenderState) -> None:
@@ -456,8 +545,8 @@ def _build_sprite_buffer(state: _RenderState) -> None:
 
     width, height = WIDTH, HEIGHT
     color = bytearray(width * height)
-    priority = bytearray(b"\xFF" * (width * height))
-    order = bytearray(b"\xFF" * (width * height))
+    priority = bytearray(b"\xff" * (width * height))
+    order = bytearray(b"\xff" * (width * height))
     for sprite in state.sprites:
         y0 = max(0, sprite.y)
         y1 = min(height, sprite.y + sprite.h)
@@ -511,11 +600,7 @@ def _sprite_pixel(state: _RenderState, sprite: _Sprite, x: int, y: int):
     vram = state.vram
     step = 2 if sprite.color_256 else 1
     if state.obj_1d:
-        tile_index = (
-            sprite.tile
-            + (py // 8) * (sprite.w // 8) * step
-            + (px // 8) * step
-        )
+        tile_index = sprite.tile + (py // 8) * (sprite.w // 8) * step + (px // 8) * step
     else:
         # 2D mapping：tile 號以 32 個 4bpp tile（16 個 8bpp）為一列。
         tile_index = sprite.tile + (py // 8) * 32 + (px // 8) * step
@@ -550,10 +635,7 @@ def _window_inside(h: int, v: int, x: int, y: int) -> bool:
 def _obj_window_inside(state: _RenderState, x: int, y: int) -> bool:
     """(x, y) 是否在 OBJ window sprite 的不透明 pixel 內。"""
 
-    for sprite in state.window_sprites:
-        if _sprite_pixel(state, sprite, x, y) is not None:
-            return True
-    return False
+    return any(_sprite_pixel(state, sprite, x, y) is not None for sprite in state.window_sprites)
 
 
 def _window_mask(state: _RenderState, x: int, y: int) -> int:
@@ -571,8 +653,7 @@ def _window_mask(state: _RenderState, x: int, y: int) -> int:
     return state.winout & 0x3F
 
 
-def render_frame(ppu, vram, framebuffer, palette, oam,
-                 y0: int = 0, y1: int = HEIGHT) -> None:
+def render_frame(ppu, vram, framebuffer, palette, oam, y0: int = 0, y1: int = HEIGHT) -> None:
     if not ppu.render_enabled:
         return
     width, height = WIDTH, HEIGHT
@@ -583,7 +664,7 @@ def render_frame(ppu, vram, framebuffer, palette, oam,
     dispcnt = ppu.dispcnt
 
     if dispcnt & 0x80:  # force blank
-        pixels[y0 * width * 3:y1 * width * 3] = b"\xFF" * ((y1 - y0) * width * 3)
+        pixels[y0 * width * 3 : y1 * width * 3] = b"\xff" * ((y1 - y0) * width * 3)
         if commit:
             framebuffer.write_rgb888(bytes(pixels))
         return
@@ -611,7 +692,7 @@ def render_frame(ppu, vram, framebuffer, palette, oam,
     if mode in (0, 1, 2) and not (dispcnt & 0x1F00):
         r, g, b = backdrop & 0x1F, (backdrop >> 5) & 0x1F, (backdrop >> 10) & 0x1F
         pixel = bytes((((r << 3) | (r >> 2)), ((g << 3) | (g >> 2)), ((b << 3) | (b >> 2))))
-        pixels[y0 * width * 3:y1 * width * 3] = pixel * ((y1 - y0) * width)
+        pixels[y0 * width * 3 : y1 * width * 3] = pixel * ((y1 - y0) * width)
         if commit:
             framebuffer.write_rgb888(bytes(pixels))
         return
@@ -623,8 +704,7 @@ def render_frame(ppu, vram, framebuffer, palette, oam,
     fade_enabled = state.fade_enabled
     bld_targets = state.bld_targets
     bld_second = state.bld_second
-    eva, evb, fade = state.eva, state.evb, state.fade
-    fade_in = state.fade_in
+    eva, evb, _fade = state.eva, state.evb, state.fade
     windows_enabled = state.windows_enabled
 
     partial = y0 != 0 or y1 != HEIGHT
@@ -645,7 +725,7 @@ def render_frame(ppu, vram, framebuffer, palette, oam,
             framebuffer.write_rgb888(bytes(pixels))
         return
 
-    text_buffers = [
+    text_buffers: list[bytearray | None] = [
         None if partial else (_text_buffer(state, layer) if layer.mosaic <= 1 else None)
         for layer in text_layers
     ]
@@ -663,13 +743,10 @@ def render_frame(ppu, vram, framebuffer, palette, oam,
             second_order = 5
             second_value = 0
             second_is_sprite = False
-            for layer, buffer in zip(text_layers, text_buffers):
+            for layer, entry in zip(text_layers, text_buffers, strict=False):
                 if not (mask & (1 << layer.bg)):
                     continue
-                if buffer is None:
-                    color = _text_pixel(state, layer, x, y)
-                else:
-                    color = buffer[y * width + x]
+                color = _text_pixel(state, layer, x, y) if entry is None else entry[y * width + x]
                 if not color:
                     continue
                 priority = layer.priority
@@ -682,21 +759,21 @@ def render_frame(ppu, vram, framebuffer, palette, oam,
                 elif (priority, layer.bg) < (second_priority, second_order):
                     second_priority, second_order = priority, layer.bg
                     second_value, second_is_sprite = value, False
-            for layer in affine_layers:
-                if not (mask & (1 << layer.bg)):
+            for affine_layer in affine_layers:
+                if not (mask & (1 << affine_layer.bg)):
                     continue
-                color = _affine_pixel(state, layer, x, y)
+                color = _affine_pixel(state, affine_layer, x, y)
                 if color is None:
                     continue
-                priority = layer.priority
+                priority = affine_layer.priority
                 value = state.bg_palette[color]
-                if (priority, layer.bg) < (best_priority, best_order):
+                if (priority, affine_layer.bg) < (best_priority, best_order):
                     second_priority, second_order = best_priority, best_order
                     second_value, second_is_sprite = best_value, best_is_sprite
-                    best_priority, best_order = priority, layer.bg
+                    best_priority, best_order = priority, affine_layer.bg
                     best_value, best_is_sprite = value, False
-                elif (priority, layer.bg) < (second_priority, second_order):
-                    second_priority, second_order = priority, layer.bg
+                elif (priority, affine_layer.bg) < (second_priority, second_order):
+                    second_priority, second_order = priority, affine_layer.bg
                     second_value, second_is_sprite = value, False
             if sprites_enabled and (mask & 0x10):
                 index = y * width + x
@@ -721,14 +798,20 @@ def render_frame(ppu, vram, framebuffer, palette, oam,
                 value = best_value
                 if not (mask & 0x20):
                     pass
-                elif alpha_enabled and (bld_targets & (0x10 if best_is_sprite else (1 << best_order))):
+                elif alpha_enabled and (
+                    bld_targets & (0x10 if best_is_sprite else (1 << best_order))
+                ):
                     if second_priority != 5 and (
                         bld_second & (0x10 if second_is_sprite else (1 << second_order))
                     ):
                         value = _mix(second_value, value, eva, evb)
                     elif bld_second & 0x20:
                         value = _mix(backdrop, value, eva, evb)
-                elif fade_enabled and (bld_targets & (0x10 if best_is_sprite else (1 << best_order))):
+                elif (
+                    fade_enabled
+                    and bld_targets & (0x10 if best_is_sprite else (1 << best_order))
+                    and state.fade_lut is not None
+                ):
                     value = state.fade_lut[value & 0x7FFF]
             r, g, b = value & 0x1F, (value >> 5) & 0x1F, (value >> 10) & 0x1F
             out = (y * width + x) * 3
@@ -750,19 +833,22 @@ def _mix(bottom: int, top: int, eva: int, evb: int) -> int:
 
 def _fade(value: int, amount: int, fade_in: bool) -> int:
     r, g, b = value & 0x1F, (value >> 5) & 0x1F, (value >> 10) & 0x1F
+    evy = min(amount, 16)
+    # GBATEK: BLDY - Brightness Increase / Decrease
     if fade_in:
-        r = min(31, r + amount)
-        g = min(31, g + amount)
-        b = min(31, b + amount)
+        r = r + (((31 - r) * evy) >> 4)
+        g = g + (((31 - g) * evy) >> 4)
+        b = b + (((31 - b) * evy) >> 4)
     else:
-        r = max(0, r - amount)
-        g = max(0, g - amount)
-        b = max(0, b - amount)
+        r = r - ((r * evy) >> 4)
+        g = g - ((g * evy) >> 4)
+        b = b - ((b * evy) >> 4)
     return r | (g << 5) | (b << 10)
 
 
-def _render_bitmap(ppu, vram, palette, dispcnt, mode: int, pixels: bytearray,
-                   y0: int = 0, y1: int = HEIGHT) -> None:
+def _render_bitmap(
+    _ppu, vram, palette, dispcnt, mode: int, pixels: bytearray, y0: int = 0, y1: int = HEIGHT
+) -> None:
     """Mode 3/4/5 的快速路徑（無 OBJ/alpha/fade/window）。
 
     GBATEK: bitmap 以 BG2 實作；mode 4 的 index 0 是透明（顯示 backdrop），
@@ -774,19 +860,24 @@ def _render_bitmap(ppu, vram, palette, dispcnt, mode: int, pixels: bytearray,
     palette_data = palette._data
     backdrop = palette_data[0] | (palette_data[1] << 8)
     br, bg, bb = backdrop & 0x1F, (backdrop >> 5) & 0x1F, (backdrop >> 10) & 0x1F
-    backdrop_rgb = bytes((((br << 3) | (br >> 2)), ((bg << 3) | (bg >> 2)), ((bb << 3) | (bb >> 2))))
+    backdrop_rgb = bytes(
+        (((br << 3) | (br >> 2)), ((bg << 3) | (bg >> 2)), ((bb << 3) | (bb >> 2)))
+    )
+    if not (dispcnt & 0x0400):
+        pixels[y0 * WIDTH * 3 : y1 * WIDTH * 3] = backdrop_rgb * ((y1 - y0) * WIDTH)
+        return
     for y in range(y0, y1):
         for x in range(WIDTH):
             out = (y * WIDTH + x) * 3
             if mode == 4:
                 index = data[frame_select * 0xA000 + y * WIDTH + x]
                 if index == 0:
-                    pixels[out:out + 3] = backdrop_rgb
+                    pixels[out : out + 3] = backdrop_rgb
                     continue
                 value = palette_data[index * 2] | (palette_data[index * 2 + 1] << 8)
             elif mode == 5:
                 if x >= 160 or y >= 128:
-                    pixels[out:out + 3] = backdrop_rgb
+                    pixels[out : out + 3] = backdrop_rgb
                     continue
                 base = frame_select * 0xA000 + (y * 160 + x) * 2
                 value = data[base] | (data[base + 1] << 8)
@@ -799,8 +890,9 @@ def _render_bitmap(ppu, vram, palette, dispcnt, mode: int, pixels: bytearray,
             pixels[out + 2] = (b << 3) | (b >> 2)
 
 
-def _render_bitmap_composite(ppu, state: _RenderState, dispcnt, mode: int,
-                             pixels: bytearray, y0: int = 0, y1: int = HEIGHT) -> None:
+def _render_bitmap_composite(
+    ppu, state: _RenderState, dispcnt, mode: int, pixels: bytearray, y0: int = 0, y1: int = HEIGHT
+) -> None:
     """Mode 3/4/5：bitmap（BG2）加上 OBJ 與 alpha/fade/window 合成。
 
     GBATEK Video/OBJ "Priority"：OBJ 與 BG2 同 priority 時 OBJ 在上層；
@@ -812,7 +904,9 @@ def _render_bitmap_composite(ppu, state: _RenderState, dispcnt, mode: int,
     obj_palette = state.obj_palette
     frame_select = 1 if dispcnt & 0x10 else 0
     bg_priority = ppu.read_reg16(0x00A) & 3  # BG2CNT: bitmap 的 BG2 控制
+    bg2_on = bool(dispcnt & 0x0400)
     targets = state.bld_targets
+    second_targets = state.bld_second
     alpha_enabled = state.alpha_enabled
     fade_lut = state.fade_lut if state.fade_enabled else None
     eva, evb = state.eva, state.evb
@@ -823,8 +917,8 @@ def _render_bitmap_composite(ppu, state: _RenderState, dispcnt, mode: int,
     # 要 fallback 做全透明（之前會 AttributeError：'sprite_color'）。
     sprite_color = getattr(state, "sprite_color", None)
     if sprite_color is None:
-        sprite_color = [0] * (WIDTH * HEIGHT)
-        sprite_priority = [0] * (WIDTH * HEIGHT)
+        sprite_color = bytearray(WIDTH * HEIGHT)
+        sprite_priority = bytearray(WIDTH * HEIGHT)
     else:
         sprite_priority = state.sprite_priority
     bg_target = 1 << 2  # BLDCNT bit 2 = BG2
@@ -847,7 +941,7 @@ def _render_bitmap_composite(ppu, state: _RenderState, dispcnt, mode: int,
             else:  # mode 3
                 base = index * 2
                 bg_value = data[base] | (data[base + 1] << 8)
-            if not (mask & bg_target):
+            if not bg2_on or not (mask & bg_target):
                 bg_value = None
             sprite_value = None
             if (mask & obj_target) and sprite_color[index]:
@@ -874,9 +968,9 @@ def _render_bitmap_composite(ppu, state: _RenderState, dispcnt, mode: int,
 
             if value != backdrop or top_target:
                 if alpha_enabled and (targets & top_target):
-                    if bottom is not None and (targets & bottom_target):
+                    if bottom is not None and (second_targets & bottom_target):
                         value = _mix(bottom, value, eva, evb)
-                    elif targets & 0x20:
+                    elif second_targets & 0x20:
                         value = _mix(backdrop, value, eva, evb)
                 elif fade_lut is not None and (targets & top_target):
                     value = fade_lut[value & 0x7FFF]
@@ -886,7 +980,6 @@ def _render_bitmap_composite(ppu, state: _RenderState, dispcnt, mode: int,
             pixels[out] = (r << 3) | (r >> 2)
             pixels[out + 1] = (g << 3) | (g >> 2)
             pixels[out + 2] = (b << 3) | (b >> 2)
-
 
 
 __all__ = ["render_frame", "rgb555_to_rgb888"]

@@ -15,9 +15,8 @@ banked registers 由 :class:`gbaemu.cpu.registers.RegisterFile` 管理，狀態�
 
 from __future__ import annotations
 
-import os
-
 import logging
+import os
 import struct
 
 from ..api_types import CPUState
@@ -28,7 +27,8 @@ from ..bus.access import (
     unaligned_word_rotate,
 )
 from ..hle.swi_table import SwiTable
-from . import arm, conditions, thumb
+from . import arm, conditions
+from . import thumb as thumb_module
 from .cycles import CycleModel
 from .registers import (
     CPSR_F,
@@ -259,9 +259,7 @@ class Arm7Tdmi(CycleModel):
     ) -> None:
         self.core: Arm7CoreState = new_core_state()
         self.regs = RegisterFile(self.core)
-        self.bus: CpuBus | None = (
-            CpuBus(bus, functional=functional) if bus is not None else None
-        )
+        self.bus: CpuBus | None = CpuBus(bus, functional=functional) if bus is not None else None
         self.swi_table = swi_table if swi_table is not None else SwiTable(strict=True)
         self.cycles = 0
         self._undef_seen: set[tuple[int, int | None]] = set()
@@ -273,6 +271,7 @@ class Arm7Tdmi(CycleModel):
         if os.environ.get("GBAEMU_FAST_CORE") == "1":
             try:
                 from .core import FastCore
+
                 self._fast_core = FastCore()
             except ImportError:
                 self._fast_core = None
@@ -355,6 +354,8 @@ class Arm7Tdmi(CycleModel):
     def step(self) -> int:
         """執行一條指令，回傳消耗的 cycle 數（規格 §3.6）。"""
 
+        if self.bus is None:
+            raise RuntimeError("CPU 尚未接上 bus")
         self._t_branch_taken = False
         if self.core.halted:
             if self._halt_wake_requested():
@@ -426,7 +427,7 @@ class Arm7Tdmi(CycleModel):
             regs.r[15] = pc
             instr = self.bus.read16(pc)
             cycles = self._thumb_cycles(instr)
-            thumb.execute(self, instr)
+            thumb_module.execute(self, instr)
         else:
             pc = regs.r[15] & 0xFFFFFFFC
             regs.r[15] = pc
@@ -501,8 +502,8 @@ class Arm7Tdmi(CycleModel):
 
     def snapshot_state(self) -> bytes:
         core = self.core
-        banked = []
-        banked_spsr = []
+        banked: list[int] = []
+        banked_spsr: list[int] = []
         for mode in self._BANK_MODES:
             sp, lr = core.banked.get(mode, (0, 0))
             banked.extend((sp & 0xFFFFFFFF, lr & 0xFFFFFFFF))
@@ -577,7 +578,7 @@ class Arm7Tdmi(CycleModel):
         """
 
         if thumb:
-            thumb.execute(self, instr & 0xFFFF)
+            thumb_module.execute(self, instr & 0xFFFF)
         else:
             arm.execute(self, instr & 0xFFFFFFFF)
 

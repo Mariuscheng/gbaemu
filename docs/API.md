@@ -11,7 +11,7 @@ API 文件：每個公開類別／方法都有簽名、行為契約同可貼上�
 
 > 設計權威仍然係 [`docs/spec/SPEC.md`](spec/SPEC.md)（尤其 §5、§6、§7）。
 > 本文件描述**目前實作**；如果實作同 SPEC 有出入，以程式碼為準，並應同步
-> 更新 SPEC／`TODO.md`。未完成項目見 [`TODO.md`](../TODO.md)。
+> 更新 SPEC。未完成項目由開發樹的 TODO 跟進，唔會放入 public repo。
 
 ---
 
@@ -64,12 +64,12 @@ API 文件：每個公開類別／方法都有簽名、行為契約同可貼上�
 ```python
 import os
 
-os.environ["GBAEMU_BACKEND"] = "rust"   # 想用 Rust core
+os.environ["GBAEMU_BACKEND"] = "rust"  # 想用 Rust core
 from gbaemu import GbaApp
 
 app = GbaApp("rom/game.gba", window="null")
 try:
-    print(type(app.emu).__name__)       # NativeEmulator
+    print(type(app.emu).__name__)  # NativeEmulator
 finally:
     app.stop(save=False)
 ```
@@ -88,18 +88,18 @@ from gbaemu import GbaApp
 
 app = GbaApp("rom/game.gba", window="null")
 try:
-    app.tick()                              # 行一個 frame
+    app.tick()  # 行一個 frame
 
     print("frame:", app.frame_count)
     print("PC:", hex(app.cpu.state().regs[15]))
 
-    pixels = app.video.read_frame()         # 240*160*3 bytes (RGB888)
+    pixels = app.video.read_frame()  # 240*160*3 bytes (RGB888)
     assert len(pixels) == 240 * 160 * 3
 
-    rgba = app.screen.ndarray               # (160, 240, 4) uint8
+    rgba = app.screen.ndarray  # (160, 240, 4) uint8
     print(rgba.shape)
 finally:
-    app.stop(save=False)                    # 唔寫 .sav
+    app.stop(save=False)  # 唔寫 .sav
 ```
 
 `app.stop()` 之後任何操作都會 raise `GbaEmuError`；`stop()` 可以重複呼叫。
@@ -114,7 +114,8 @@ finally:
 
 ```python
 import gbaemu
-print(gbaemu.__version__)   # "0.1.0"
+
+print(gbaemu.__version__)  # "0.1.0"
 ```
 
 `from gbaemu import ...` 可以直接拿到：
@@ -142,10 +143,19 @@ print(gbaemu.__version__)   # "0.1.0"
 
 ```python
 from gbaemu.rl import (
-    GBAEnv, GbaApp, Screen,
-    GBAEnvConfig, ObservationConfig, ActionSpec, MemoryRange,
-    RolloutResult, run_rollout, run_rollouts, replay_trace,
-    hash_bytes, hash_observation,
+    GBAEnv,
+    GbaApp,
+    Screen,
+    GBAEnvConfig,
+    ObservationConfig,
+    ActionSpec,
+    MemoryRange,
+    RolloutResult,
+    run_rollout,
+    run_rollouts,
+    replay_trace,
+    hash_bytes,
+    hash_observation,
 )
 ```
 
@@ -156,18 +166,22 @@ from gbaemu.rl import (
 ```python
 from pathlib import Path
 from gbaemu import (
-    EmulatorConfig, BootMode, TimingMode, VideoMode, AudioMode,
+    EmulatorConfig,
+    BootMode,
+    TimingMode,
+    VideoMode,
+    AudioMode,
 )
 
 config = EmulatorConfig(
-    bios_path=None,                  # 可選：Path("gba_bios.bin")
-    boot_mode=BootMode.HLE_ADVANCED, # 預設
-    timing=TimingMode.FUNCTIONAL,    # 預設；TIMED 較精確但慢
-    video=VideoMode.FRAMEBUFFER,     # 預設
-    audio=AudioMode.DISABLED,        # 預設
-    deterministic=True,              # 預設
-    seed=0,                          # 預設
-    hle_strict=True,                 # 預設
+    bios_path=None,  # 可選：Path("gba_bios.bin")
+    boot_mode=BootMode.HLE_ADVANCED,  # 預設
+    timing=TimingMode.FUNCTIONAL,  # 預設；TIMED 較精確但慢
+    video=VideoMode.FRAMEBUFFER,  # 預設
+    audio=AudioMode.DISABLED,  # 預設
+    deterministic=True,  # 預設
+    seed=0,  # 預設
+    hle_strict=True,  # 預設
 )
 ```
 
@@ -198,7 +212,7 @@ config = EmulatorConfig(
     video=VideoMode.FRAMEBUFFER,
     audio=AudioMode.DISABLED,
     timing=TimingMode.FUNCTIONAL,
-    hle_strict=False,   # 唔想因為未支援 SWI 而即刻 raise
+    hle_strict=False,  # 唔想因為未支援 SWI 而即刻 raise
 )
 ```
 
@@ -215,12 +229,14 @@ config = EmulatorConfig(
 
 ```python
 class Emulator:
-    def __init__(self, rom: bytes, *, config: EmulatorConfig,
-                 rom_path: Path | None = None) -> None: ...
+    def __init__(
+        self, rom: bytes, *, config: EmulatorConfig, rom_path: Path | None = None
+    ) -> None: ...
 
     @classmethod
-    def from_rom(cls, rom_path: str | Path, *,
-                 config: EmulatorConfig | None = None) -> "Emulator": ...
+    def from_rom(
+        cls, rom_path: str | Path, *, config: EmulatorConfig | None = None
+    ) -> "Emulator": ...
 ```
 
 一般用 `from_rom()`；`__init__` 俾測試直接餵 ROM bytes。`from_rom()` 會讀
@@ -233,9 +249,9 @@ ROM header／save 檔，並按 `GBAEMU_BACKEND` 決定回傳 Python 定 native �
 ```python
 from gbaemu import Emulator
 
-emu = Emulator.from_rom("rom/game.gba")   # 使用預設 config
-emu.reset()                                # 重新開機、清輸入
-emu.reset(seed=123)                        # 同時重設 RNG seed
+emu = Emulator.from_rom("rom/game.gba")  # 使用預設 config
+emu.reset()  # 重新開機、清輸入
+emu.reset(seed=123)  # 同時重設 RNG seed
 ```
 
 `reset(seed=None)` 會重新 boot、清空輸入、清除 paused 狀態；唔會自動寫回
@@ -284,9 +300,9 @@ for event in result.events:
 ### 5.3 暫停與關閉
 
 ```python
-emu.pause()      # 只設定 paused 旗標；step_* 目前唔會因此停止
+emu.pause()  # 只設定 paused 旗標；step_* 目前唔會因此停止
 print(emu.is_closed)
-emu.close()      # 之後操作 raise GbaEmuError；可重複呼叫
+emu.close()  # 之後操作 raise GbaEmuError；可重複呼叫
 ```
 
 `pause()` 係留俾 GUI／工具記狀態用；真正停止推進係停止呼叫 `step_*`。
@@ -321,9 +337,9 @@ print(emu.rom_header.complement_check_ok)
 ### 5.5 存檔（電池記憶體）
 
 ```python
-emu.save_state()                 # 見 §9（snapshot，唔係 .sav）
-emu.battery_dirty                # 遊戲有冇寫過 save RAM
-emu.cartridge_flush_to_disk()    # 原子寫回 <rom stem>.sav
+emu.save_state()  # 見 §9（snapshot，唔係 .sav）
+emu.battery_dirty  # 遊戲有冇寫過 save RAM
+emu.cartridge_flush_to_disk()  # 原子寫回 <rom stem>.sav
 ```
 
 `cartridge_flush_to_disk()` 需要：
@@ -348,7 +364,7 @@ debugger peek：**唔會**觸發硬體副作用、唔會消耗 cycle、唔會改
 
 ```python
 state = app.cpu.state()
-print(state.regs[15])        # PC
+print(state.regs[15])  # PC
 print(state.thumb, hex(state.cpsr), state.mode, state.halted)
 
 print(app.cpu.read_register("r0"))
@@ -375,7 +391,7 @@ print(app.cpu.read_register("spsr"))
 Breakpoint：
 
 ```python
-pc = app.cpu.state().regs[15]                    # 目前 PC（ARM 位址）
+pc = app.cpu.state().regs[15]  # 目前 PC（ARM 位址）
 bp = app.cpu.set_breakpoint(pc)
 
 result = app.step_cycles(100_000)
@@ -401,7 +417,7 @@ id 唔存在會 raise `BreakpointError`。
 value = app.memory.read_u8(0x02000000)
 value16 = app.memory.read_u16(0x02000000)
 value32 = app.memory.read_u32(0x02000000)
-block = app.memory.read(0x02000000, 256)        # bytes
+block = app.memory.read(0x02000000, 256)  # bytes
 
 app.memory.write_u8(0x02000000, 0x12)
 app.memory.write_u16(0x02000000, 0x1234)
@@ -412,7 +428,7 @@ from gbaemu import MemoryRegionKind
 info = app.memory.region_info(MemoryRegionKind.EWRAM)
 print(info.kind, hex(info.base), info.size, info.read_only)
 
-ewram = app.memory.read_region(MemoryRegionKind.EWRAM)   # bytes 複本
+ewram = app.memory.read_region(MemoryRegionKind.EWRAM)  # bytes 複本
 ```
 
 | 方法 | 說明 |
@@ -435,12 +451,12 @@ ewram = app.memory.read_region(MemoryRegionKind.EWRAM)   # bytes 複本
 ### 6.3 `VideoView`
 
 ```python
-frame = app.video.read_frame()          # bytes, 240*160*3, RGB888
-line0 = app.video.read_scanline(0)      # bytes, 240*3
+frame = app.video.read_frame()  # bytes, 240*160*3, RGB888
+line0 = app.video.read_scanline(0)  # bytes, 240*3
 print(app.video.width, app.video.height, len(frame))
 
 # 需要 numpy
-array = app.video.read_frame_array()    # shape (160, 240, 3), dtype uint8
+array = app.video.read_frame_array()  # shape (160, 240, 3), dtype uint8
 ```
 
 - Pixel 格式：RGB888、row-major、scanline 0 喺最前。
@@ -463,7 +479,7 @@ app = GbaApp(
     config=EmulatorConfig(video=VideoMode.FRAMEBUFFER),
 )
 try:
-    app.tick(render=True)               # 要 render=True 才有新畫面
+    app.tick(render=True)  # 要 render=True 才有新畫面
     raw = app.video.read_frame()
 
     # 自己存成 PPM（唔需要 Pillow）
@@ -482,11 +498,11 @@ from gbaemu import GbaApp
 app = GbaApp(
     "rom/game.gba",
     window="null",
-    sound="100",                       # 或者 config=EmulatorConfig(audio=BUFFERED)
+    sound="100",  # 或者 config=EmulatorConfig(audio=BUFFERED)
 )
 try:
     app.tick(render=False)
-    pcm = app.audio.read_buffer()      # signed 16-bit little-endian stereo
+    pcm = app.audio.read_buffer()  # signed 16-bit little-endian stereo
     print(app.audio.sample_rate, len(pcm))
 finally:
     app.stop(save=False)
@@ -504,13 +520,13 @@ finally:
 ```python
 from gbaemu import Button
 
-app.input.set_buttons(a=True, start=False)   # 只改有提及嘅按鍵
+app.input.set_buttons(a=True, start=False)  # 只改有提及嘅按鍵
 app.input.press(Button.RIGHT, Button.A)
 app.input.release(Button.A)
 
 print(app.input.is_pressed(Button.RIGHT))
-print(app.input.pressed_buttons)             # frozenset[Button]
-print(hex(app.input.keyinput_mask))          # active-low 10-bit
+print(app.input.pressed_buttons)  # frozenset[Button]
+print(hex(app.input.keyinput_mask))  # active-low 10-bit
 
 app.input.clear()
 ```
@@ -590,7 +606,7 @@ for event in app.events.poll():
 
 ```python
 blob = app.save_state()
-print(len(blob), blob[:4])          # b"GEMU"
+print(len(blob), blob[:4])  # b"GEMU"
 
 # 之後（同一個 config；同一個 app 或新 app）
 app.load_state(blob)
@@ -666,11 +682,11 @@ for action in range(4):
 ```python
 from gbaemu.native import NativeEmulator
 
-native = NativeEmulator.from_rom("rom/game.gba")   # config 可選
+native = NativeEmulator.from_rom("rom/game.gba")  # config 可選
 try:
     frame = native.step_frame()
     print(frame.frame_index, frame.cycles)
-    print(len(native.video.read_frame()))          # 115200
+    print(len(native.video.read_frame()))  # 115200
     print(native.cpu.state().regs[15])
 finally:
     native.close()
@@ -688,7 +704,7 @@ finally:
 
 | 項目 | Python `Emulator` | `NativeEmulator` |
 |---|---|---|
-| `step_frame(render=...)` | 依 `render` 決定是否更新 framebuffer | 參數被忽略，固定 render |
+| `step_frame(render=...)` | 依 `render` 與 `VideoMode.FRAMEBUFFER` 決定是否更新 framebuffer | 同 Python（已透傳至 Rust `CoreConfig.render`，並以 `py.detach()` 釋放 GIL） |
 | `events` | 完整 `EventStream` | 冇；`events` 通常係空 tuple |
 | `step_cycles()` | CPU 指令部分精確；DMA／IRQ 額外 cycle 同樣可能令總數略超 | 以 `peek_cycles()` 先確認；DMA／IRQ 額外 cycle 可能超額 |
 | `run_until()` | 支援所有 `EventKind` | 只支援 `FRAME_BOUNDARY`、`VBLANK_START`、`VBLANK_END`、`HBLANK`、`IRQ`、`HALT`、`TIMER_OVERFLOW`、`DMA_COMPLETE`、`BREAKPOINT`；其他 raise `NotImplementedError` |
@@ -707,7 +723,7 @@ native.write_u8(0x02000000, 0x12)
 ```python
 from gbaemu.native import open_emulator
 
-emu = open_emulator("rom/game.gba")     # 依 GBAEMU_BACKEND，默認 Python
+emu = open_emulator("rom/game.gba")  # 依 GBAEMU_BACKEND，默認 Python
 try:
     emu.run_frames(1)
 finally:
@@ -735,9 +751,9 @@ env = GBAEnv(
     "rom/game.gba",
     GBAEnvConfig(
         observation=ObservationConfig(
-            source="screen",       # "screen" | "memory" | "hybrid"
+            source="screen",  # "screen" | "memory" | "hybrid"
             grayscale=True,
-            resize=(84, 84),       # (height, width)
+            resize=(84, 84),  # (height, width)
         ),
         action=ActionSpec(mode="multi_binary"),
         frame_skip=4,
@@ -746,11 +762,11 @@ env = GBAEnv(
 )
 try:
     observation, info = env.reset(seed=0)
-    print(observation.shape)       # (84, 84)
+    print(observation.shape)  # (84, 84)
 
     # multi_binary：長度 10 的 bool/int 序列，bit 順序固定 A,B,SELECT,...
     action = [False] * 10
-    action[0] = True               # 按住 A
+    action[0] = True  # 按住 A
     observation, reward, terminated, truncated, info = env.step(action)
     print(reward, terminated, truncated, info["frame_index"])
 finally:
@@ -776,7 +792,7 @@ finally:
     "vcount": int,
     "irq_pending": bool,
     "halted": bool,
-    "buttons": tuple[str, ...],   # 已排序的按鍵名稱
+    "buttons": tuple[str, ...],  # 已排序的按鍵名稱
 }
 ```
 
@@ -804,8 +820,8 @@ env = GBAEnv(
         )
     ),
 )
-env.step(1)     # 按 A
-env.step(0)     # 空 action
+env.step(1)  # 按 A
+env.step(0)  # 空 action
 env.close()
 ```
 
@@ -855,7 +871,7 @@ import gymnasium
 from gbaemu.rl import GBAEnv
 
 env = GBAEnv("rom/game.gba")
-gymnasium.utils.env_checker.check_env(env)   # 需要 gymnasium + numpy
+gymnasium.utils.env_checker.check_env(env)  # 需要 gymnasium + numpy
 print(env.action_space)
 print(env.observation_space)
 env.close()
@@ -926,10 +942,10 @@ native 就 fallback Python。需要 SDL 視窗時要裝 `pygame-ce`。
 #         pyboy.screen.ndarray.shape  # (144, 160, 4)
 from gbaemu import GbaApp
 
-app = GbaApp("rom/game.gba")       # window 預設 "null"（headless）
+app = GbaApp("rom/game.gba")  # window 預設 "null"（headless）
 try:
-    app.tick()                     # 行一個 frame
-    print(app.screen.shape)        # (160, 240, 4)
+    app.tick()  # 行一個 frame
+    print(app.screen.shape)  # (160, 240, 4)
     print(app.screen.ndarray.shape)  # (160, 240, 4)，uint8 RGBA
 finally:
     app.stop(save=False)
@@ -940,16 +956,16 @@ from gbaemu import GbaApp
 
 app = GbaApp(
     "rom/game.gba",
-    window="SDL3",     # "SDL3"／"pygame"／"null"；其他值 = headless
-    scale=4,           # 視窗放大倍率（240*scale x 160*scale）
-    sound=None,        # None/False/0/"none" = 靜音；其他 = BUFFERED
-    throttle=True,     # 依 59.7275 Hz 實時節流
+    window="SDL3",  # "SDL3"／"pygame"／"null"；其他值 = headless
+    scale=4,  # 視窗放大倍率（240*scale x 160*scale）
+    sound=None,  # None/False/0/"none" = 靜音；其他 = BUFFERED
+    throttle=True,  # 依 59.7275 Hz 實時節流
 )
 try:
     while app.tick():  # 視窗關閉時回傳 False
         pass
 finally:
-    app.stop()         # 有 dirty 才寫 .sav
+    app.stop()  # 有 dirty 才寫 .sav
 ```
 
 Headless（冇 pygame 都得）：
@@ -963,13 +979,13 @@ try:
         app.tick(count=1, render=False, sound=False)
     print("frames:", app.frames)
     print("title:", app.title)
-    print("screen shape:", app.screen.shape)          # (160, 240, 4)
-    print("rgba:", app.screen.ndarray.shape)          # (160, 240, 4)
-    print("rgba:", app.screen.ndarray.dtype)          # uint8
-    print("rgb:", app.screen.rgb.shape)               # (160, 240, 3)
-    print("pixels:", len(app.video.read_frame()))     # 115200 RGB888
+    print("screen shape:", app.screen.shape)  # (160, 240, 4)
+    print("rgba:", app.screen.ndarray.shape)  # (160, 240, 4)
+    print("rgba:", app.screen.ndarray.dtype)  # uint8
+    print("rgb:", app.screen.rgb.shape)  # (160, 240, 3)
+    print("pixels:", len(app.video.read_frame()))  # 115200 RGB888
 finally:
-    app.stop(save=False)   # 唔寫 .sav
+    app.stop(save=False)  # 唔寫 .sav
 ```
 
 > `GbaApp` 係單一入口，但低層 view 全部有 forwarding：
@@ -1024,11 +1040,11 @@ PyBoy 嘅 `pyboy.game_area()` 回傳 tile identifier 嘅 2-D array；GBA 版由
 BG layer 嘅 tile map 直接讀出：
 
 ```python
-area = app.game_area()            # 自動揀第一個 enabled 嘅 BG
-print(area.shape, area.dtype)     # e.g. (32, 32) uint16
+area = app.game_area()  # 自動揀第一個 enabled 嘅 BG
+print(area.shape, area.dtype)  # e.g. (32, 32) uint16
 
-area0 = app.game_area(0)          # 指定 BG0
-area2 = app.game_area(2)          # 指定 BG2
+area0 = app.game_area(0)  # 指定 BG0
+area2 = app.game_area(2)  # 指定 BG2
 
 # 連 palette／flip attributes 一齊拿：
 raw = app.game_area(0, include_attributes=True)
@@ -1204,7 +1220,7 @@ except SnapshotConfigMismatchError:
 
 ## 15. 已知限制與 backend 差異
 
-以下係 API 層面要留意嘅現況（詳細清單見 [`TODO.md`](../TODO.md)）：
+以下係 API 層面要留意嘅現況：
 
 1. **Native events**：`NativeEmulator` 未有完整 event stream；
    `step_frame()`／`step_cycles()` 嘅 `events` 通常係空。要靠
@@ -1217,7 +1233,7 @@ except SnapshotConfigMismatchError:
 4. **Video**：`VideoMode.OFF` 唔會更新 framebuffer；RL screen observation
    會強制 render。`read_frame()` 永遠回傳 RGB888（唔係 GBA 原生 BGR555）。
 5. **Audio**：`AudioMode.BUFFERED` 先有 PCM；wave RAM bank 時序、
-   SOUNDBIAS BIAS level 等仍未完全模擬（見 TODO）。
+   SOUNDBIAS BIAS level 等仍未完全模擬（由本機 TODO 跟進）。
 6. **Timing 精度**：`TimingMode.FUNCTIONAL` 係近似 cycle；需要精確 timing
    用 `TIMED`，但慢好多。部分 timer count-up／IRQ 邊界仍有已知差異。
 7. **RL**：`GBAEnv` 默認 Python backend；`GBAEMU_BACKEND=rust` 時會用
@@ -1236,7 +1252,7 @@ except SnapshotConfigMismatchError:
 ## 版本
 
 - 文件對應：`gbaemu 0.1.0`（`gbaemu.__version__`）
-- 規格： [`docs/spec/SPEC.md`](spec/SPEC.md)
-- 架構／遷移： [`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md)、
-  [`docs/architecture/MIGRATION.md`](architecture/MIGRATION.md)
-- 未完成事項： [`TODO.md`](../TODO.md)
+- 文件導覽：[`docs/README.md`](README.md)
+- 規格：[`docs/spec/SPEC.md`](spec/SPEC.md)
+- 架構：[`docs/architecture/ARCHITECTURE.md`](architecture/ARCHITECTURE.md)
+- Rust 核心設計：[`docs/architecture/NATIVE_CORE.md`](architecture/NATIVE_CORE.md)

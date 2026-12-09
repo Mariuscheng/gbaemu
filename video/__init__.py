@@ -1,1 +1,1 @@
-"""影片子套件（Phase 2 PPU；Phase 0 只有 framebuffer 與狀態型別）。"""
+"""影片子套件（PPU timing、Mode 0–5 renderer、framebuffer 與 tilemap）。"""

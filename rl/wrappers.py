@@ -8,6 +8,7 @@ import sys
 import time
 from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
 
 from ..api_types import (
     AudioMode,
@@ -90,9 +91,7 @@ class GbaApp:
         elif sound is not None:
             # 明確傳 sound 時，佢覆寫 config.audio；sound=None 就保留 config。
             audio = (
-                AudioMode.BUFFERED
-                if sound not in (False, 0, "0", "none")
-                else AudioMode.DISABLED
+                AudioMode.BUFFERED if sound not in (False, 0, "0", "none") else AudioMode.DISABLED
             )
             config = replace(config, audio=audio)
         if bios and Path(bios).exists():
@@ -129,7 +128,7 @@ class GbaApp:
         self._stopped = False
         self._closed = False
         self._pressed: set[Button] = set()
-        self._pg = None
+        self._pg: ModuleType | None = None
         self._scale = scale
         self._window = self._init_window(window, scale)
         logger.info("GbaApp started: %s (%s)", self.title or "(no title)", path)
@@ -180,14 +179,10 @@ class GbaApp:
             raise AttributeError("NativeEmulator 不提供 events；請用 Python backend")
         return events
 
-    def game_area(
-        self, layer: int | None = None, *, include_attributes: bool = False
-    ):
+    def game_area(self, layer: int | None = None, *, include_attributes: bool = False):
         """PyBoy 風格 BG tile map；見 :func:`gbaemu.video.tilemap.read_game_area`。"""
 
-        return self._emu.game_area(
-            layer=layer, include_attributes=include_attributes
-        )
+        return self._emu.game_area(layer=layer, include_attributes=include_attributes)
 
     def step_cycles(self, cycles: int):
         """直接行 cycle（``app.emu.step_cycles()`` 的 shortcut）。"""
@@ -203,27 +198,14 @@ class GbaApp:
     def _make_backend(self, path, config):
         """GUI 預設用 Rust core；沒有 extension 或指定 python 才退回 reference。"""
 
-        backend = os.environ.get("GBAEMU_BACKEND", "auto").lower()
-        if backend in ("auto", "rust"):
-            try:
-                from ..native import NativeEmulator
-
-                return NativeEmulator.from_rom(path, config)
-            except ImportError:
-                if backend == "rust":
-                    raise
-                logger.info("gbaemu._native 未 build；GUI 改用 Python backend")
-            except Exception as exc:  # native 初始化失敗時仍可回到 reference
-                if backend == "rust":
-                    raise
-                logger.warning("NativeEmulator 初始化失敗（%s）；GUI 改用 Python backend", exc)
+        from ..native import open_emulator
 
         try:
-            return Emulator.from_rom(path, config=config)
+            return open_emulator(path, config, default_backend="auto")
         except GbaEmuError as exc:
             logger.warning("HLE 開機失敗（%s），改用 bare reset", exc)
             config = replace(config, boot_mode=BootMode.TEST_ROM_ONLY)
-            return Emulator.from_rom(path, config=config)
+            return Emulator._from_rom_python(path, config=config)
 
     # -- 視窗（可選） ----------------------------------------------------
     def _init_window(self, window: str, scale: int):
@@ -237,8 +219,8 @@ class GbaApp:
                 # pygame.init() 會先用預設值開 mixer；先關掉再指定 GBA 取樣率。
                 try:
                     pygame.mixer.quit()
-                except Exception:  # pragma: no cover
-                    pass
+                except (OSError, RuntimeError) as exc:  # pragma: no cover
+                    logger.debug("mixer 關閉失敗：%s", exc)
             pygame.display.set_caption(f"gbaemu - {self.title}" if self.title else "gbaemu")
             surface = pygame.display.set_mode((240 * scale, 160 * scale))
             self._pg = pygame
@@ -265,7 +247,7 @@ class GbaApp:
                 f"無法開啟視窗：{exc}\n"
                 "請在執行 gbaemu 的 Python 環境安裝 pygame-ce：\n"
                 f"  {sys.executable} -m pip install pygame-ce\n"
-                "或使用 window=\"null\" 以 headless 模式執行。"
+                '或使用 window="null" 以 headless 模式執行。'
             ) from exc
 
     def _init_audio(self) -> None:
@@ -292,10 +274,12 @@ class GbaApp:
             self._audio_block_bytes = max(4, src_frames * 4)
             self._audio_pending = bytearray()
             self._audio_ok = True
-            logger.info(
-                "audio: mixer %s（buffer=%d frames）", init, self._audio_buffer_frames
-            )
-        except Exception as exc:  # pragma: no cover - 音效裝置缺失時靜音
+            logger.info("audio: mixer %s（buffer=%d frames）", init, self._audio_buffer_frames)
+        except (
+            OSError,
+            RuntimeError,
+            AttributeError,
+        ) as exc:
             logger.warning("無法開啟音效（%s）；繼續靜音", exc)
             self._audio_ok = False
 
@@ -325,7 +309,12 @@ class GbaApp:
             return
         try:
             pcm = self._emu.audio.read_buffer()
-        except Exception:  # pragma: no cover - backend 無 audio view
+        except (
+            AttributeError,
+            NotImplementedError,
+            RuntimeError,
+        ) as exc:
+            logger.debug("backend 無 audio view：%s", exc)
             return
         if pcm:
             self._audio_pending += pcm
@@ -352,7 +341,7 @@ class GbaApp:
                 channel.queue(sound)
             else:
                 channel.play(sound)
-        except Exception as exc:  # pragma: no cover - 播放失敗就關掉音效
+        except (OSError, RuntimeError) as exc:  # pragma: no cover - 播放失敗就關掉音效
             logger.warning("音效播放失敗（%s）；停用音效", exc)
             self._audio_ok = False
 
@@ -428,8 +417,8 @@ class GbaApp:
         if self._pg is not None:
             try:
                 self._pg.mixer.quit()
-            except Exception:  # pragma: no cover
-                pass
+            except (OSError, RuntimeError) as exc:  # pragma: no cover
+                logger.debug("mixer 關閉失敗：%s", exc)
             self._audio_ok = False
             self._pg.quit()
             self._pg = None

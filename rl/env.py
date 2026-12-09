@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING
 
 from ..api_types import (
     Button,
@@ -14,18 +14,19 @@ from ..api_types import (
 )
 from ..emulator import Emulator
 
-try:  # gymnasium 是選配；有安裝時才能通過 check_env
-    import gymnasium as _gymnasium
+if TYPE_CHECKING:
+    from gymnasium import Env as _EnvBase
+else:  # pragma: no cover - 依環境
+    try:
+        from gymnasium import Env as _EnvBase
+    except ImportError:
+        _EnvBase = object
 
-    _ENV_BASE = _gymnasium.Env
-except ImportError:  # pragma: no cover - 依環境
-    _ENV_BASE = object
 
-
-class GBAEnv(_ENV_BASE):
+class GBAEnv(_EnvBase):
     """GBA 的通用 RL wrapper；reward 預設 0、terminated 預設 False。"""
 
-    metadata: ClassVar[dict] = {"render_modes": []}
+    metadata: dict[str, list[str]] = {"render_modes": []}
 
     def __init__(
         self,
@@ -61,7 +62,7 @@ class GBAEnv(_ENV_BASE):
     # ------------------------------------------------------------------
     def reset(self, *, seed: int | None = None, options=None, **kwargs):
         del options, kwargs
-        if _ENV_BASE is not object:
+        if _EnvBase is not object:
             super().reset(seed=seed)
         self.emu.reset(seed=seed)
         self._steps = 0
@@ -120,7 +121,9 @@ class GBAEnv(_ENV_BASE):
                     f"multi_binary 長度必須是 {len(spec.button_order)}，得到 {len(values)}"
                 )
             return frozenset(
-                button for button, value in zip(spec.button_order, values) if bool(value)
+                button
+                for button, value in zip(spec.button_order, values, strict=False)
+                if bool(value)
             )
         if isinstance(action, bool) or not isinstance(action, int):
             raise ValueError("discrete 模式需要整數索引")
@@ -134,10 +137,7 @@ class GBAEnv(_ENV_BASE):
         config = self.config.observation
         memory = None
         if config.source in ("memory", "hybrid"):
-            parts = [
-                self.emu.memory.read(item.address, item.size)
-                for item in config.memory_ranges
-            ]
+            parts = [self.emu.memory.read(item.address, item.size) for item in config.memory_ranges]
             memory = np.frombuffer(b"".join(parts), dtype=np.uint8).copy()
 
         if config.source == "memory":
@@ -175,7 +175,7 @@ class GBAEnv(_ENV_BASE):
     # -- Gymnasium spaces（需安裝 gymnasium 才提供） ---------------------
     @property
     def action_space(self):
-        if _ENV_BASE is object:
+        if _EnvBase is object:
             return None
         from gymnasium import spaces
 
@@ -183,11 +183,11 @@ class GBAEnv(_ENV_BASE):
             return spaces.MultiBinary(len(self.config.action.button_order))
         if self.config.action.mode == "discrete":
             return spaces.Discrete(len(self.config.action.discrete_sets))
-        return spaces.Dict({button: spaces.Discrete(2) for button in Button})
+        return spaces.Dict({button.value: spaces.Discrete(2) for button in Button})
 
     @property
     def observation_space(self):
-        if _ENV_BASE is object:
+        if _EnvBase is object:
             return None
         import numpy as np
         from gymnasium import spaces
@@ -199,7 +199,8 @@ class GBAEnv(_ENV_BASE):
         height, width = config.resize or (160, 240)
         if config.source == "hybrid":
             size = sum(item.size for item in config.memory_ranges)
-            return spaces.Box(0, 255, shape=(height * width + size,), dtype=np.uint8)
+            channels = 1 if config.grayscale else 3
+            return spaces.Box(0, 255, shape=(height * width * channels + size,), dtype=np.uint8)
         channels = () if config.grayscale else (3,)
         return spaces.Box(0, 255, shape=(height, width, *channels), dtype=np.uint8)
 

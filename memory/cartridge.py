@@ -1,8 +1,6 @@
-"""Game Pak ROM 的載入、header 解析與 cartridge 介面。
+"""Game Pak ROM 的載入、header 解析與卡匣備份存檔介面（SRAM／Flash／EEPROM）。
 
-GBATEK: GBA Cartridges - GBA Cartridge Header。Phase 0 只實作唯讀 ROM 與
-header 分析；存檔控制器（SRAM/Flash/EEPROM）在 Phase 3 以本模組的
-``Cartridge`` protocol 擴充。
+GBATEK: GBA Cartridges - GBA Cartridge Header / Backup Media。
 """
 
 from __future__ import annotations
@@ -103,6 +101,12 @@ class Cartridge(Protocol):
 
     def read_rom(self, address: int) -> int: ...
 
+    @property
+    def rom_size(self) -> int: ...
+
+    @property
+    def rom_bytes(self) -> bytes: ...
+
     def read_save(self, address: int) -> int: ...
 
     def write_save(self, address: int, value: int) -> None: ...
@@ -119,9 +123,7 @@ class RomCartridge:
 
     def __init__(self, rom: bytes, *, save_type: SaveType = SaveType.NONE) -> None:
         if len(rom) < HEADER_SIZE:
-            raise RomInvalidError(
-                f"ROM 太小：至少需要 {HEADER_SIZE} bytes，得到 {len(rom)}"
-            )
+            raise RomInvalidError(f"ROM 太小：至少需要 {HEADER_SIZE} bytes，得到 {len(rom)}")
         self._rom = bytes(rom)
         self._header = parse_rom_header(self._rom)
         self._save = (

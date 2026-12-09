@@ -48,9 +48,7 @@ def _choose_layer(emulator, layer: int | None) -> int:
     mode = _mode(dispcnt)
     supported = _supported_layers(mode)
     if not supported:
-        raise ValueError(
-            f"BG mode {mode} 係 bitmap mode，冇 tile map；請用 app.screen.ndarray"
-        )
+        raise ValueError(f"BG mode {mode} 係 bitmap mode，冇 tile map；請用 app.screen.ndarray")
     if layer is None:
         for candidate in supported:
             if _enabled(dispcnt, candidate):
@@ -100,11 +98,7 @@ def read_game_area(
         for ty in range(tiles_y):
             for tx in range(tiles_x):
                 block = (tx // 32) + (ty // 32) * blocks
-                offset = (
-                    screen_base
-                    + block * 0x800
-                    + ((ty % 32) * 32 + (tx % 32)) * 2
-                )
+                offset = screen_base + block * 0x800 + ((ty % 32) * 32 + (tx % 32)) * 2
                 entry = mem.read_u16(VRAM_BASE + offset)
                 out[ty, tx] = entry if include_attributes else (entry & 0x3FF)
         return out
@@ -115,9 +109,7 @@ def read_game_area(
     out = np.empty((map_tiles, map_tiles), dtype=np.uint16)
     for ty in range(map_tiles):
         for tx in range(map_tiles):
-            out[ty, tx] = mem.read_u8(
-                VRAM_BASE + screen_base + ty * map_tiles + tx
-            )
+            out[ty, tx] = mem.read_u8(VRAM_BASE + screen_base + ty * map_tiles + tx)
     return out
 
 

@@ -47,8 +47,7 @@ REQUIRED_SECTIONS = (
 
 SECTION_HEADER = struct.Struct("<4sQ")
 
-# <4s I 3H 32s 32s Q I
-#  magic, version, emu_ver[3], rom_sha256, config_sha256, payload_len, payload_crc32
+# header layout: magic、version、emu_ver、兩個 SHA-256、payload 長度、CRC32
 SNAPSHOT_HEADER: struct.Struct = struct.Struct("<4sI3H32s32sQI")
 SNAPSHOT_HEADER_SIZE = SNAPSHOT_HEADER.size  # 90 bytes
 
@@ -71,7 +70,7 @@ def build_snapshot_header(
     config_sha256: bytes,
     emulator_version: tuple[int, int, int] = EMULATOR_VERSION,
 ) -> bytes:
-    """回傳 header + payload（尚未實作各子系統 payload 的產生）。"""
+    """將已打包的 payload 加上 90-byte header（magic／version／SHA-256／CRC-32）。"""
 
     _require_digest(rom_sha256, "rom_sha256")
     _require_digest(config_sha256, "config_sha256")
@@ -99,9 +98,7 @@ def parse_snapshot(
     """驗證並解析 snapshot；驗證順序依規格 5.7。"""
 
     if len(data) < SNAPSHOT_HEADER_SIZE:
-        raise SnapshotCorruptError(
-            f"snapshot 長度 {len(data)} 小於 header {SNAPSHOT_HEADER_SIZE}"
-        )
+        raise SnapshotCorruptError(f"snapshot 長度 {len(data)} 小於 header {SNAPSHOT_HEADER_SIZE}")
 
     (
         magic,

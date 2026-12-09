@@ -1,96 +1,76 @@
-# GBATEK 對照索引（Phase 5）
+# GBATEK 對照索引與實作狀態
 
-本檔把 `gbaemu` 的每個子系統連到 GBATEK 章節，並記錄目前實作狀態。目的不是
-複製 GBATEK 原文，而是讓「硬體語意 → 模組 → 測試」可追溯；實作時直接查本地
-鏡像，不憑記憶寫數值。
+本文件是 `gbaemu` 的 **GBATEK 硬體對照與目前實作狀態的唯一權威索引**，將每個子系統
+對應到 GBATEK 章節、Python reference 模組與 Rust native 模組。目的不是複製 GBATEK
+原文，而是讓「硬體語意 → 模組 → 驗證」可追溯。
 
-- 本地鏡像：`docs/gbatek-gba-specs/`（17 章，逐章 `spec.md`）
 - 上游：<https://problemkaputt.de/gbatek.htm>
 - GBA-only Markdown 鏡像：<https://rust-console.github.io/gbatek-gbaonly/>
-- 路徑均相對於專案根目錄（根目錄本身就是 `gbaemu` 套件，沒有內層 `gbaemu/`）
+- 本地 GBATEK 鏡像屬本機開發資產，不在公開 repo；開發時自行準備。
+- 路徑皆相對於專案根目錄（根目錄本身就是 `gbaemu` 套件，沒有內層 `gbaemu/`）。
 
 ## 使用規則
 
-1. 每個非直觀硬體行為，原始碼註解以 `# GBATEK: <章節名>` 標記（規格 0.5）。
-2. 新增／修改硬體行為時，同步更新本表、`TODO.md` 的 Phase 驗收與 Open Questions。
-3. 本地鏡像與上游衝突時，以本地鏡像為研究依據；實際硬體行為仍以測試 ROM 實測
-   為最終判準，差異記錄在 `TODO.md`。
-4. 逆向工程流程、資產用途與 golden 重取規則見
-   [`DEVELOPMENT.md`](../guides/DEVELOPMENT.md)。
+1. 每個非直觀硬體行為，原始碼註解須依 [`AGENTS.md`](../../AGENTS.md) 加上具名 tag，例如
+   `// GBATEK: <章節名>` 或 `# GBATEK: <章節名>`。
+2. 新增／修改硬體行為時，同步更新本表（不在其他文件重複維護實作狀態清單）。
+3. GBATEK 鏡像與上游衝突時，以上游為研究依據；實際硬體行為仍以硬體測試 ROM 實測為最終
+   判準。
+4. 開發、lint 與硬體驗證流程見 [`DEVELOPMENT.md`](../guides/DEVELOPMENT.md)。
 
 ## 子系統對照表
 
-| 子系統 | gbaemu 模組 | 本地 GBATEK | 關鍵章節 | 實作狀態 |
-|---|---|---|---|---|
-| Memory map、bus 寬度、鏡像 | `bus/address_bus.py`、`bus/regions.py`、`bus/access.py`、`memory/wram.py` | `02-memory-map` | GBA Memory Map；Address Bus Width and CPU Read/Write Access Widths；VRAM, OAM, and Palette RAM Access | Phase 0–2 ✅ |
-| 時序（clock、S/N/I、wait state、prefetch、contention） | `timing.py`、`bus/access.py`、`cpu/cycles.py`、`video/ppu.py` | `15-arm-cpu`、`02-memory-map`、`11-system-control`、`04-video` | ARM CPU Instruction Cycle Times；WAITCNT；GBA GamePak Prefetch；VRAM/OAM/Palette access | Phase 2 ✅ 基礎；Phase 4 ✅ contention／prefetch bug（8-entry buffer refill 近似） |
-| I/O map 與暫存器語意 | `bus/io.py`、`bus/address_bus.py` | `03-io-map` | GBA I/O Map；LCD I/O Registers | Phase 2–3 ✅（DMA/timer/sound 委派） |
-| LCD／PPU／顯示模式 | `video/ppu.py`、`video/renderer.py`、`video/framebuffer.py`、`memory/vram.py` | `04-video` | LCD I/O Display Control；LCD I/O Interrupts and Status；GBA LCD Video Controller - VRAM；BG Control；BG Affine；OBJ Attributes；Window；Blending | Phase 4 ✅ Mode 0/1/2/3/4/5、sprites、affine、window、mosaic、alpha/fade；frame-end 合成（HBlank 逐線待補） |
-| 音訊／Sound FIFO | `audio/sound.py`、`devices/dma.py` | `05-sound` | GBA Sound Controller；Sound Channel 1-4；Sound FIFO | Phase 4 ✅ 暫存器／FIFO A/B／PCM；PSG 混音、timer 取樣率待補 |
-| Timers／prescaler／cascade | `devices/timers.py`、`timing.py` | `06-timers` | GBA Timers；TM0CNT_L；TM0CNT_H | Phase 3 ✅ |
-| DMA0-3／時機／FIFO DMA | `devices/dma.py`、`bus/io.py` | `07-dma` | GBA DMA Transfers；Special features of the separate DMA channels；Sound DMA | Phase 3 ✅ 一般 DMA／VBlank/HBlank；Phase 4 ✅ FIFO special timing |
-| Serial／link cable | （不支援） | `08-communication` | GBA Communication | 非 Phase 0–5 範圍（規格 1） |
-| Keypad／KEYINPUT／KEYCNT | `bus/io.py`、`emulator.py` | `09-keypad` | GBA Keypad Input；KEYINPUT；KEYCNT | Phase 2 ✅ |
-| Interrupts／IME／IE／IF／stack | `cpu/arm7tdmi.py`、`hle/postboot.py`、`bus/io.py` | `10-interrupts` | GBA Interrupt Control；BIOS Interrupt handling；Default memory usage at 03007FXX | Phase 3 ✅ 2-cycle 延遲、HLE stub |
-| System control／WAITCNT／POSTFLG／prefetch | `bus/address_bus.py`、`cpu/cycles.py` | `11-system-control` | WAITCNT；POSTFLG；GBA GamePak Prefetch | Phase 2 ✅ WAITCNT；Phase 4 ✅ prefetch bug／prefetch-on |
-| Cartridge header／save media | `memory/cartridge.py`、`memory/savedata.py` | `12-cartridges` | GBA Cartridge Header；Backup Media；Complement check；Entry Point | Phase 3 ✅ SRAM/Flash/EEPROM、`<rom stem>.sav` 原子寫回 |
-| CGB compatibility | （不支援） | `13-cgb-compatibility` | CGB Compatibility | 非範圍（規格 1） |
-| Unpredictable behavior | （研究參考） | `14-unpredictable` | Unpredictable Things | 參考；不主動模擬 |
-| ARM7TDMI／ARM/THUMB 指令 | `cpu/registers.py`、`cpu/arm7tdmi.py`、`cpu/arm.py`、`cpu/thumb.py`、`cpu/conditions.py` | `15-arm-cpu` | ARM CPU Register Set；ARM 32bit／16bit Instruction Set | Phase 1 ✅ |
-| BIOS／SWI／HLE | `hle/postboot.py`、`hle/swi_table.py`、`hle/swi_impl.py`、`hle/swi_math.py`、`hle/bios_read_protect.py` | `16-bios` | BIOS Function Summary；Arithmetic Functions；Decompression Functions；How BIOS Processes SWIs | Phase 3 ✅ 0x00–0x1F／0x26／0x27；SoundDriver no-op、Huffman 待驗 |
-| Connectors／周邊 | （不支援） | `17-connectors` | GBA Connectors | 非範圍 |
+| 子系統 | Python reference 模組 | Rust native 模組 | GBATEK 章節 | 關鍵章節 | 實作狀態 |
+|---|---|---|---|---|---|
+| Memory map、bus 寬度、鏡像 | `bus/address_bus.py`、`bus/regions.py`、`bus/access.py`、`memory/wram.py` | `crates/gbaemu-core/src/bus/mod.rs` | `02-memory-map` | GBA Memory Map；Address Bus Width；VRAM/OAM/Palette Access | ✅ 雙 backend 實作 |
+| 時序（clock、S/N/I、wait state、prefetch、contention） | `timing.py`、`bus/access.py`、`cpu/cycles.py`、`video/ppu.py` | `crates/gbaemu-core/src/bus/mod.rs`、`cpu/cycles.rs`、`ppu.rs` | `15-arm-cpu`、`02-memory-map`、`11-system-control`、`04-video` | ARM CPU Instruction Cycle Times；WAITCNT；GamePak Prefetch；Video Contention | ✅ 雙 backend 支援 `FUNCTIONAL` 與 `TIMED`（mGBA accounting）；8-entry prefetch refill 與 contention 為確定性近似 |
+| I/O map 與暫存器語意 | `bus/io.py`、`bus/address_bus.py` | `crates/gbaemu-core/src/bus/mod.rs` | `03-io-map` | GBA I/O Map；LCD I/O Registers | ✅ 雙 backend 實作（PPU／DMA／timer／sound 委派） |
+| LCD／PPU／顯示模式 | `video/ppu.py`、`video/renderer.py`、`video/framebuffer.py`、`memory/vram.py` | `crates/gbaemu-core/src/ppu.rs`、`renderer.rs` | `04-video` | LCD Control／Interrupts；BG Control／Affine；OBJ；Window；Blending | ✅ 雙 backend 實作 Mode 0–5、sprites、affine、window（含 OBJ window）、mosaic、alpha／fade 與 **HBlank 逐 scanline 合成** |
+| 音訊（PSG＋DMA Sound） | `audio/sound.py`、`devices/dma.py`、`devices/timers.py` | `crates/gbaemu-core/src/sound.rs`、`bus/mod.rs` | `05-sound` | GBA Sound Controller；Sound Channel 1–4；Sound FIFO | ✅ 雙 backend 實作 PSG 四聲道（262.144 kHz／512 Hz sequencer）＋ FIFO A/B（Timer 0/1 溢位取樣）→ 32.768 kHz s16le stereo 混音 |
+| Timers／prescaler／cascade | `devices/timers.py`、`timing.py` | `crates/gbaemu-core/src/bus/timers.rs` | `06-timers` | GBA Timers；TM0CNT_L；TM0CNT_H | ✅ 雙 backend 實作 |
+| DMA0–3／時機／FIFO DMA | `devices/dma.py`、`bus/io.py` | `crates/gbaemu-core/src/bus/dma.rs`、`lib.rs` | `07-dma` | GBA DMA Transfers；Special features；Sound DMA | ✅ 雙 backend 實作（含即時啟動延遲、VBlank／HBlank、FIFO special timing） |
+| Serial／link cable | （不支援） | （不支援） | `08-communication` | GBA Communication | 非目標範圍（[`SPEC.md`](SPEC.md) §1） |
+| Keypad／KEYINPUT／KEYCNT | `devices/keypad.py`、`bus/io.py`、`emulator.py` | `crates/gbaemu-core/src/bus/mod.rs` | `09-keypad` | GBA Keypad Input；KEYINPUT；KEYCNT | ✅ 雙 backend 實作 |
+| Interrupts／IME／IE／IF／stack | `devices/interrupts.py`、`cpu/arm7tdmi.py`、`hle/postboot.py`、`bus/io.py` | `crates/gbaemu-core/src/cpu/mod.rs`、`bus/mod.rs` | `10-interrupts` | GBA Interrupt Control；BIOS Interrupt handling；03007FXX | ✅ 雙 backend 實作（含 2-cycle 延遲與 HLE IRQ stub） |
+| System control／WAITCNT／POSTFLG／prefetch | `bus/address_bus.py`、`cpu/cycles.py` | `crates/gbaemu-core/src/bus/mod.rs` | `11-system-control` | WAITCNT；POSTFLG；GBA GamePak Prefetch | ✅ 雙 backend 實作 WAITCNT 與 prefetch |
+| Cartridge header／save media | `memory/cartridge.py`、`memory/savedata.py` | `crates/gbaemu-core/src/bus/savedata.rs`、`crates/gbaemu-python/src/lib.rs` | `12-cartridges` | GBA Cartridge Header；Backup Media；Complement check | ✅ 雙 backend 實作 SRAM／Flash64／Flash128／EEPROM512／EEPROM8K，`<rom stem>.sav` 寫回 |
+| CGB compatibility | （不支援） | （不支援） | `13-cgb-compatibility` | CGB Compatibility | 非目標範圍（[`SPEC.md`](SPEC.md) §1） |
+| Unpredictable behavior | （研究參考） | （研究參考） | `14-unpredictable` | Unpredictable Things | 參考；不主動模擬 |
+| ARM7TDMI／ARM／THUMB 指令 | `cpu/registers.py`、`cpu/arm7tdmi.py`、`cpu/arm.py`、`cpu/thumb.py`、`cpu/conditions.py` | `crates/gbaemu-core/src/cpu/mod.rs`、`arm.rs`、`thumb.rs` | `15-arm-cpu` | ARM CPU Register Set；ARM 32bit／16bit Instruction Set | ✅ 雙 backend 實作（未支援 opcode 回傳 typed error） |
+| BIOS／SWI／HLE | `hle/postboot.py`、`hle/swi_table.py`、`hle/swi_impl.py`、`hle/swi_math.py`、`hle/bios_read_protect.py` | `crates/gbaemu-core/src/cpu/hle.rs`、`lib.rs` | `16-bios` | BIOS Function Summary；Arithmetic；Decompression；SWI | ✅ 進階 HLE（0x00–0x2A；SoundDriver 系列依 strict/lenient 處理）；另支援選配載入 16 KiB 真實 BIOS 供應讀值 |
+| Connectors／周邊 | （不支援） | （不支援） | `17-connectors` | GBA Connectors | 非目標範圍 |
 
-## RL 層對照（非 GBATEK）
+## 上層與介面模組對照（非 GBATEK）
 
-| 項目 | 模組 | 規格 | 測試 |
-|---|---|---|---|
-| `GBAEnv`、observation／action／frame skip／truncation | `rl/env.py` | §5.8、§7 | `tests/gbaemu/test_rl.py` |
-| PyBoy 風格 `GbaApp` facade | `rl/wrappers.py`、`main.py` | §6 使用方式 | 同上；`main.py` smoke |
-| 公共型別（唯一權威） | `api_types.py` | §5 | `test_api_types.py` |
-| snapshot／branching | `state/snapshot.py`、`emulator.py` | §5.7、§7.4 | `test_snapshot*.py` |
-
-## 開發資產
-
-| 路徑 | 內容 | 用途 |
+| 項目 | 模組 | 對應規格／文件 |
 |---|---|---|
-| `rom/` | 本機 ROM（`rom.gba`＝BZPJ、armwrestler、GBAUtilityTools、RetroRegen、Tetris、song 等） | 真遊戲 smoke／畫面 |
-| **進階 HLE BIOS（內建）** | 不需真實 BIOS；clean-room 依 GBATEK | post-boot／SWI／IRQ 測試 |
-| `test-rom/` | 硬體測試 ROM＋原始碼（DMA／IRQ／PPU／timer／memory／bus…） | 週期／暫存器驗證 |
-| `docs/gbatek-gba-specs/` | GBATEK 17 章鏡像 | 規格查詢 |
-| `docs/images/` | 實機截圖 | Phase 5 驗證留存 |
+| `GBAEnv`、observation／action／frame skip／truncation | `rl/env.py` | [`SPEC.md`](SPEC.md) §5.8、§7；[`API.md`](../API.md) §11 |
+| PyBoy 風格 `GbaApp`／`Screen` facade | `rl/wrappers.py`、`main.py` | [`SPEC.md`](SPEC.md) §6；[`API.md`](../API.md) §12 |
+| Multi-process rollout 與 trace replay | `rl/rollout.py` | [`API.md`](../API.md) §11 |
+| 公共型別（唯一權威） | `api_types.py` | [`SPEC.md`](SPEC.md) §5 |
+| Rust PyO3 facade | `native.py`、`crates/gbaemu-python/src/lib.rs` | [`NATIVE_CORE.md`](../architecture/NATIVE_CORE.md)；[`API.md`](../API.md) §10 |
+| Snapshot／branching | `state/snapshot.py`、`emulator.py`、`crates/gbaemu-core/src/snapshot.rs` | [`SPEC.md`](SPEC.md) §5.7、§7.4；[`API.md`](../API.md) §9 |
 
 ## 目前實作狀態與已知近似
 
 | 行為 | 狀態 | 說明 |
 |---|---|---|
-| Memory map／EWRAM/IWRAM 鏡像 | ✅ | 256 KiB／32 KiB，modulo 鏡像 |
-| ROM 三個 32 MiB 視窗 | ✅ | 0x08000000／0x0A000000／0x0C000000 互為鏡像 |
-| Palette／OAM／VRAM 8-bit 寫入 | ✅ | Palette/BG VRAM 複製；OBJ VRAM／OAM 忽略 |
-| BIOS 讀取 | ✅ | HLE 固定近似＋`pc_in_bios` 讀取保護；production 不依賴真 BIOS |
+| Memory map／EWRAM／IWRAM 鏡像 | ✅ | 256 KiB／32 KiB，modulo 鏡像 |
+| ROM 三個 32 MiB 視窗 | ✅ | `0x08000000`／`0x0A000000`／`0x0C000000` 互為鏡像 |
+| Palette／OAM／VRAM 8-bit 寫入 | ✅ | Palette／BG VRAM 複製；OBJ VRAM／OAM 忽略 |
+| BIOS 讀取與 HLE | ✅ | HLE post-boot＋`pc_in_bios` 讀取保護；production 不依賴真實 BIOS（可選配載入 16 KiB 真實 BIOS 供讀取） |
 | I/O 暫存器 | ✅ | PPU／DMA／timer／sound 委派；其餘 raw storage |
-| SRAM／Flash／EEPROM | ✅ | 8-bit bus；wide store 只寫 1 byte；`<rom stem>.sav` auto-load／flush |
+| SRAM／Flash／EEPROM | ✅ | 8-bit bus；wide store 只寫 1 byte；`<rom stem>.sav` 自動載入與 dirty 寫回 |
 | ROM header | ✅ | complement check＋fixed value；不驗證 Nintendo logo（clean-room） |
-| HLE post-boot | ✅ | SP／mode／PC／banked SP／header copy／IRQ 指標清零 |
-| SWI dispatch | ✅ | 0x00–0x1F／0x26／0x27 handler；0x2B+ `HleUnsupportedSwiError` |
-| Snapshot | ✅ | header＋九段 payload、CRC、ROM/config SHA-256 |
-| PPU／DMA／Timer／IRQ／Keypad | ✅ | 行為見 Phase 2–4 |
+| SWI dispatch | ✅ | 0x00–0x2A 定義於 `hle/swi_table.py`；0x2B+ 一律 `HleUnsupportedSwiError` |
+| Snapshot | ✅ | 90-byte header＋九段 payload、CRC-32、ROM／config SHA-256，Python 與 Rust 格式互通 |
+| PPU 合成時機 | ✅ | 雙 backend 皆已實作 HBlank 逐 scanline 繪製，支援 mid-frame raster effects |
+| 音訊（PSG＋DMA Sound） | ✅ | 雙 backend 皆實作 PSG 四聲道＋FIFO A/B 32.768 kHz 混音；`SOUNDBIAS` 細節採近似 |
 | Video contention | ✅ 近似 | 可視期間固定 +1 waitstate（硬體為同時存取才插入） |
-| Prefetch | ✅ 近似 | prefetch-on 循序 fetch 1 cycle；off 的 1S→1N bug；8-entry refill 未逐 halfword |
-| 音訊 | ✅ FIFO | PCM 32768 Hz 近似；PSG／SOUNDBIAS 待補 |
-| Huffman | ⚠ | 沿用 legacy 實作，尚無獨立向量測試 |
-| PPU 合成時機 | ⚠ | frame 結束一次合成；HBlank 期間 VRAM 寫入下一 frame 才反映 |
-| 指令週期 ±1 | ⚠ | B/BL、STM n=2 等需硬體 ROM 校準（見 TODO Open Questions） |
-
-## Phase 驗收對照
-
-| Phase | 驗收重點 | 測試 |
-|---|---|---|
-| 0 | api_types、HLE post-boot、inspect-rom、SWI 0x2B+ | `test_api_types.py`、`test_hle.py`、`test_cli.py`、`test_emulator.py` |
-| 1 | 指令語意／flags、step_cycles 欄位、確定性 | `test_cpu_*.py`、`test_cpu_differential.py` |
-| 2 | Mode 3 framebuffer、事件排序、VRAM 8-bit 規則 | `test_ppu.py`、`test_frame.py`、`test_timing_events.py` |
-| 3 | DMA/timer/SWI/save、snapshot hash、flush 原子性 | `test_dma.py`、`test_timers.py`、`test_swi.py`、`test_save.py`、`test_snapshot_roundtrip.py` |
-| 4 | PPU 各模式、sprites/window、FIFO PCM、contention | `test_ppu_modes.py`、`test_audio.py`、`test_video_contention.py` |
-| 5 | `GBAEnv`、frame_skip、snapshot branching、Gymnasium `check_env` | `test_rl.py` |
+| Prefetch | ✅ 近似 | prefetch-on 循序 fetch 1 cycle；off 的 1S→1N bug；8-entry refill 未逐 halfword 模擬 |
+| Huffman（SWI 0x13） | ⚠ | 需補獨立測試向量驗證邊界情況 |
+| 指令週期校準 | ⚠ | 部分邊界指令（如 B/BL、STM n=2）仍以硬體 test ROM 持續校準 |
+| Rust PyO3 邊界最佳化 | ⚠ | 已實作 `py.detach()` 釋放 GIL、`PyBytes` 與 `render` 透傳；尚無零拷貝 memoryview 與 Rust event ring（見 [`NATIVE_CORE.md`](../architecture/NATIVE_CORE.md)） |
 
 ## 參考資料
 

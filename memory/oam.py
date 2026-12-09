@@ -14,7 +14,7 @@ class Oam(MemoryRegion):
     def __init__(self) -> None:
         super().__init__(MemoryRegionKind.OAM, OAM_BASE, OAM_SIZE)
 
-    def write_u8(self, offset: int, value: int) -> None:
+    def write_u8(self, _offset: int, _value: int) -> None:
         return  # OAM：8-bit 寫入忽略
 
 

@@ -1,9 +1,6 @@
-"""gbaemu —— CPython 的 GBA 模擬器與 RL 介面。
+"""gbaemu —— Python 參考實作 + Rust 原生核心的 GBA 模擬器與 RL 介面。
 
-Phase 0 骨架：ROM 載入、address bus、HLE post-boot、SWI dispatch table、
-memory/CPU/video/input 的唯讀觀測，以及 ``inspect-rom`` CLI。
-
-權威規格：``docs/GBA 模擬器與 RL 介面設計規格（Struct 完整版）.md``。
+權威規格見 ``docs/spec/SPEC.md``，Python API 參考見 ``docs/API.md``。
 """
 
 from __future__ import annotations
@@ -29,8 +26,6 @@ from .api_types import (
     VideoMode,
 )
 from .emulator import Emulator
-from .native import NativeEmulator, open_emulator
-from .rl.wrappers import GbaApp
 from .errors import (
     BiosChecksumError,
     BiosMissingError,
@@ -47,6 +42,8 @@ from .errors import (
     SnapshotVersionError,
     UnsupportedSaveTypeError,
 )
+from .native import NativeEmulator, open_emulator
+from .rl.wrappers import GbaApp
 
 __version__ = "0.1.0"
 __version_info__ = (0, 1, 0)

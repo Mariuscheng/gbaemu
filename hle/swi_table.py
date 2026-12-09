@@ -1,10 +1,6 @@
-"""HLE SWI dispatch table 骨架（規格 2.1.2）。
+"""HLE SWI dispatch table（規格 2.1.2）。
 
-Phase 0 只建立完整編號表、名稱、handler 註冊機制與 strict/lenient 行為；
-真正的 SWI 行為（Div、CpuSet、LZ77/RL 解壓縮等）於 Phase 3 從既有
-``pygba/core/bios.py`` 遷移（該檔已有 591 行、以真 BIOS 輸出對照過的實作）。
-
-重要契約：
+建立完整編號表、名稱、handler 註冊機制與 strict/lenient 行為：
 
 * ``0x2B``–``0xFF``：一律 raise ``HleUnsupportedSwiError``，lenient 模式也不例外。
 * ``0x00``–``0x2A`` 尚未實作者：strict raise；lenient 記錄 warning 後 no-op。
@@ -13,8 +9,8 @@ Phase 0 只建立完整編號表、名稱、handler 註冊機制與 strict/lenie
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 from ..errors import HleUnsupportedSwiError
 from ..log import get_logger
@@ -81,7 +77,7 @@ class SwiEntry:
 
 
 class SwiTable:
-    """SWI 編號 → handler 的 dispatch table（Phase 0 骨架）。"""
+    """SWI 編號 → handler 的 dispatch table。"""
 
     def __init__(
         self,
@@ -112,9 +108,7 @@ class SwiTable:
 
         if number > MAX_DOCUMENTED_SWI:
             # 真硬體會跳到 garbage address；HLE 一律明確報錯，不模擬 crash。
-            raise HleUnsupportedSwiError(
-                f"無效的 SWI 0x{number:02X}（GBATEK 只定義 0x00-0x2A）"
-            )
+            raise HleUnsupportedSwiError(f"無效的 SWI 0x{number:02X}（GBATEK 只定義 0x00-0x2A）")
 
         entry = self.lookup(number)
         assert entry is not None  # SWI_NAMES 已覆蓋 0x00-0x2A
@@ -124,9 +118,7 @@ class SwiTable:
             return
 
         if self.strict:
-            raise HleUnsupportedSwiError(
-                f"SWI 0x{number:02X} ({entry.name}) 尚未實作（Phase 3）"
-            )
+            raise HleUnsupportedSwiError(f"SWI 0x{number:02X} ({entry.name}) 尚未實作（Phase 3）")
         logger.warning("SWI 0x%02X (%s) 尚未實作；lenient 模式以 no-op 繼續", number, entry.name)
 
     def implemented_numbers(self) -> tuple[int, ...]:

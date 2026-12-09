@@ -1,7 +1,7 @@
 """``gbaemu`` command line interface（規格第 12 章）。
 
-Phase 0 只提供 ``inspect-rom``；其餘命令在對應 Phase 加入。所有輸出皆可在
-headless CI 使用，``--json`` 是單一 JSON 物件且欄位順序固定。
+提供 ``inspect-rom``、``run``、``dump-memory``、``trace``、``replay`` 五個子命令；
+所有輸出皆可在 headless 環境使用，``--json`` 輸出固定欄位順序的 JSON 物件。
 """
 
 from __future__ import annotations
@@ -78,9 +78,7 @@ def _cmd_dump_memory(args: argparse.Namespace) -> int:
     try:
         for _ in range(args.frames):
             emu.step_frame(render=False)
-        data = bytes(
-            emu.memory.read_u8(args.address + offset) for offset in range(args.size)
-        )
+        data = bytes(emu.memory.read_u8(args.address + offset) for offset in range(args.size))
     finally:
         emu.close()
 
@@ -190,11 +188,7 @@ def find_roms(directory: str | Path = "rom") -> list[Path]:
     if not folder.is_dir():
         return []
     return sorted(
-        (
-            path
-            for path in folder.iterdir()
-            if path.is_file() and path.suffix.lower() == ".gba"
-        ),
+        (path for path in folder.iterdir() if path.is_file() and path.suffix.lower() == ".gba"),
         key=lambda path: path.name.lower(),
     )
 
@@ -233,9 +227,7 @@ def _format_inspect_text(payload: dict) -> str:
         f"Main unit code:   0x{payload['main_unit_code']:02X}",
         f"Device type:      0x{payload['device_type']:02X}",
         f"Software version: 0x{payload['software_version']:02X}",
-        (
-            "Header checksum:  0x{stored:02X} (calculated 0x{calculated:02X}, {state})"
-        ).format(
+        ("Header checksum:  0x{stored:02X} (calculated 0x{calculated:02X}, {state})").format(
             stored=payload["header_checksum"],
             calculated=payload["header_checksum_calculated"],
             state=checksum_state,

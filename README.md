@@ -22,11 +22,10 @@ PyBoy 風格 GUI 與 Gymnasium 風格 RL 介面。專案根目錄**就是** `gba
 
 已驗證（開發樹；**測試程式碼唔包含喺公開 repo**）：`pytest tests -q` →
 338 passed, 1 skipped；`cargo test` → 121 passed；硬體測試
-ROM（外部 `test-rom/`）Memory 1552/1552、DMA 1256/1256、BIOS math 615/615 等
-（見 [`docs/architecture/MIGRATION.md`](docs/architecture/MIGRATION.md)）。
+ROM（外部 `test-rom/`）Memory 1552/1552、DMA 1256/1256、BIOS math 615/615 等。
 公開 clone 冇 `tests/` 同 `src/*_tests.rs`，`cargo test` 會係 0 tests。
 
-已知缺口（詳見 [`TODO.md`](TODO.md)）：
+已知缺口：
 
 - SOUNDBIAS PWM 解析度（9／8／7／6-bit）已模擬（預設 9-bit 時輸出同之前一致）；
   BIAS level 因耳機輸出 AC coupling、唔會變 DC offset，所以未套用
@@ -60,9 +59,9 @@ ROM（外部 `test-rom/`）Memory 1552/1552、DMA 1256/1256、BIOS math 615/615 
   rl/                # env.py（GBAEnv）、rollout.py（multi-process／trace replay）、wrappers.py（GbaApp）
   state/             # snapshot header／payload
   breakpoints.py     # breakpoint 表（公開 API）
-  crates/            # Rust workspace：gbaemu-core、gbaemu-python（PyO3）
-  tools/             # 開發工具（build_wheel、differential probes、bench）
-  docs/              # 規格、GBATEK 索引、架構與逆向工程文件
+  crates/            # Rust crates：gbaemu-core、gbaemu-python（PyO3）
+  tools/             # 只保留 packaging 用的 build_wheel.py
+  docs/              # 公開規格、GBATEK 索引、架構與開發文件
   rom/               # 只放 README；使用者自備 ROM（gitignore）
 ```
 
@@ -172,9 +171,9 @@ finally:
     app.stop()  # 寫回 <rom stem>.sav
 ```
 
-`window="null"` 為 headless；SDL3 視窗需要 pygame-ce 與可用的顯示環境，失敗會
-退回 headless。視窗接受方向鍵／Z／X／Enter／Backspace／A／S，關閉視窗會讓
-`tick()` 回傳 False。
+`window="null"` 為 headless；SDL3 視窗需要 `pygame-ce` 與可用的顯示環境，開啟失敗預設會
+拋出 `GbaEmuError`（設定環境變數 `GBAEMU_ALLOW_HEADLESS=1` 才退回 headless）。視窗接受
+方向鍵／Z／X／Enter／Backspace／A／S，關閉視窗會讓 `tick()` 回傳 `False`。
 
 ### ROM 與存檔命名
 
@@ -248,14 +247,8 @@ repo 上載）。
 
 Native backend 同樣有 `step_cycles()`、`run_until()`（含 `EventKind.BREAKPOINT`）
 同 `cpu.set_breakpoint()`；`step_cycles()` 會先用 Rust `peek_cycles()` 確認
-預算，唔會超額（DMA／IRQ 額外 cycle 例外，見 TODO）。
-
-Benchmark：
-
-```powershell
-.\venv\Scripts\python.exe tools\bench.py --rom rom/Dr_Mario.gba --frames 120 --render-every 4 --snapshot
-.\venv\Scripts\python.exe tools\bench_rl.py --rom rom/Dr_Mario.gba --steps 30 --workers 4
-```
+預算，唔會超額（DMA／IRQ 額外 cycle 例外）。本機 benchmark 工具保留在開發樹，
+不隨公開 repo 提供。
 
 ## 開發
 
@@ -269,22 +262,47 @@ Benchmark：
 
 # Rust core 測試
 cargo test --manifest-path crates/gbaemu-core/Cargo.toml
+
+# Rust lint／format（CI 同款；規則集中在 Cargo.toml [lints] + clippy.toml）
+cargo fmt --manifest-path crates/gbaemu-core/Cargo.toml --check
+cargo fmt --manifest-path crates/gbaemu-python/Cargo.toml --check
+cargo clippy --manifest-path crates/gbaemu-core/Cargo.toml --all-targets -- -D warnings
+cargo clippy --manifest-path crates/gbaemu-python/Cargo.toml --all-targets -- -D warnings
+
+# Python lint／format／type check（CI 同款）
+.\venv\Scripts\python.exe -m ruff check .
+.\venv\Scripts\python.exe -m ruff format --check .
+.\venv\Scripts\python.exe -m mypy .
 ```
 
-部分開發工具（`tools/rust_*_diff.py`、`tools/suite_report.py`、`tools/bench.py`）
-需要自備 `rom/` 與外部硬體測試 ROM `test-rom/`；兩者都唔會提交到 repo。
-`crates/gbaemu-core/src/bin/*`（suite／cycle／trace probe 同 benchmark binaries）
-係本機開發工具，唔喺公開 repo 提供；需要時由開發樹另行保存。
+Rust 慣例唔再只係註解：`unsafe`、`unwrap`／`panic`、`Rc<RefCell<_>>`、
+wall-clock timing、無理由的 `pub`、`#[allow]` 等由 lint 直接擋；code comment
+只准 doc 或具名 tag（`GBATEK`／`mGBA`／`suite`／`Python`／`HARDWARE`／`SAFETY`／
+`TODO(owner)`），由 `.github/workflows/rust.yml` 的 inline checker 驗。詳見
+[`AGENTS.md`](AGENTS.md) 與
+[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md)
+「Rust 程式碼慣例」。
 
+Python source 由 `ruff`（E／F／I／UP／B／SIM／BLE／ARG／ERA）同 `mypy` 管；
+CI 由 `.github/workflows/python.yml` 跑同一組。現階段未開 `ANN` 同 mypy
+`strict`，下一階段再收緊 type hints。
+
+CI 只掃 tracked files，**唔會跑 tests**：`tests/`、`src/bin/`、`*_tests.rs`
+都係本機資產，唔會上載；本機有 tests 時仍要自己跑。
+
+本機開發工具（differential probes、benchmark、suite／probe binaries、test ROM
+generator）唔喺 public repo 提供；`tools/` 只保留 wheel packaging 用的
+`build_wheel.py`。需要時由開發樹另行保存。
+
+- 文件總覽（權威分工表）：[`docs/README.md`](docs/README.md)
+- Python API 參考：[`docs/API.md`](docs/API.md)
 - 規格：[`docs/spec/SPEC.md`](docs/spec/SPEC.md)
-- Package 形式與安裝：[`docs/guides/PACKAGING.md`](docs/guides/PACKAGING.md)
-- Native 加速設計：[`docs/architecture/NATIVE_CORE.md`](docs/architecture/NATIVE_CORE.md)
-- 效能分析與加速路線：[`docs/architecture/PERFORMANCE.md`](docs/architecture/PERFORMANCE.md)
-- 架構、資料流與 Rust 程式碼慣例：[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md)
 - GBATEK 對照與實作狀態：[`docs/spec/GBATEK_INDEX.md`](docs/spec/GBATEK_INDEX.md)
+- 架構、資料流與 Rust 程式碼慣例：[`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md)
+- Native 加速設計：[`docs/architecture/NATIVE_CORE.md`](docs/architecture/NATIVE_CORE.md)
 - 開發／硬體驗證流程：[`docs/guides/DEVELOPMENT.md`](docs/guides/DEVELOPMENT.md)
-- 逆向工程實務與案例：[`docs/guides/REVERSE_ENGINEERING.md`](docs/guides/REVERSE_ENGINEERING.md)
-- 待辦與已知近似：[`TODO.md`](TODO.md)
+- Package 形式與安裝：[`docs/guides/PACKAGING.md`](docs/guides/PACKAGING.md)
+- 工程品質與信任金字塔規範：[`AGENTS.md`](AGENTS.md)
 
 ## ROM／BIOS 與授權
 

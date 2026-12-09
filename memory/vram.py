@@ -43,7 +43,7 @@ class Vram(MemoryRegion):
             return  # OBJ VRAM：8-bit 寫入忽略
         aligned = offset & ~1
         value &= 0xFF
-        # 等同 [addr & ~1] = data * 0x101
+        # 兩個 byte 都寫入同一個值
         self.write_raw_u8(aligned, value)
         self.write_raw_u8(aligned + 1, value)
 

@@ -6,8 +6,8 @@ offset 處理。GBATEK: GBA Memory Map - General Internal Memory。
 
 from __future__ import annotations
 
-from ..bus.regions import EWRAM_BASE, EWRAM_SIZE, IWRAM_BASE, IWRAM_SIZE, MemoryRegion
 from ..api_types import MemoryRegionKind
+from ..bus.regions import EWRAM_BASE, EWRAM_SIZE, IWRAM_BASE, IWRAM_SIZE, MemoryRegion
 
 
 class Ewram(MemoryRegion):

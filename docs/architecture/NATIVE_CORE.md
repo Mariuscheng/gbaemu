@@ -1,201 +1,138 @@
-# Native core 設計（Rust + PyO3；Cython 只作 legacy）
+# Native Core 設計（Rust + PyO3）
 
-## 決策
+本文件聚焦於 **Rust native core 的內部結構、PyO3 介面契約、timing／renderer／sound 實作與 build 流程**。
+全系統架構、Python reference 對照、Rust 程式碼慣例與 Cython 退場脈絡見
+[`ARCHITECTURE.md`](ARCHITECTURE.md)。
 
-新 native core 用 **Rust**，透過 **PyO3／maturin** 變成 CPython extension。
-Python 只負責控制面；Rust 擁有完整硬體狀態與 frame 執行。
+## Crate 結構
 
-**不再把 Cython 當 production core。** Cython 只保留給：
-
-- `tests/reference/gba_cpu`（legacy oracle／differential）
-- 現有 `cpu/core.pyx`（opt-in 實驗，不再擴充）
-- 遷移期的 A/B 對照
-
-原因：Cython 加速單一 Python 函式，但 CPU 每條 instruction 仍需跨 Python
-bus／tick；M1–M4 實測卡在 2–4 fps。Rust 的價值是把 CPU＋bus＋PPU＋timing
-放在**同一個 native boundary**；Python 只在 frame 邊界呼叫。
-
-## Rust crate 結構
+專案使用兩個獨立建置的 Rust crate（無 Cargo workspace，兩邊的 `[lints]` 保持同步，共用 repo root 的 `clippy.toml`）：
 
 ```text
 crates/
-  gbaemu-core/
-    Cargo.toml
+  gbaemu-core/                  # 純 Rust 硬體核心（零外部 crate 依賴）
+    Cargo.toml                  # lib: gbaemu_core
     src/
-      lib.rs            # PyO3 入口：NativeCore
+      lib.rs                    # Core、CoreConfig、TimingModel、BootMode、CoreError、run_frame()/step()
       cpu/
-        mod.rs          # ARM/THUMB dispatch
-        arm.rs
-        thumb.rs
-        registers.rs
-        cycles.rs
+        mod.rs                  # Cpu、CpuError、banked registers、例外／IRQ、snapshot、bus 讀寫 helper
+        arm.rs                  # ARM（32-bit）指令解碼與執行
+        thumb.rs                # THUMB（16-bit）指令解碼與執行
+        cycles.rs               # Legacy／mGBA cycle accounting 與 SWI timing
+        hle.rs                  # BIOS SWI 0x00–0x2A HLE 實作與數學查表
       bus/
-        mod.rs          # memory map、open bus、wait state
-        regions.rs
-        io.rs
-      video/
-        ppu.rs          # timing／DMA／scanline IRQ
-        renderer.rs     # BG/OBJ/window/blend
-      devices/
-        dma.rs
-        timers.rs
-        irq.rs
-        audio.rs
-      hle/
-        postboot.rs     # HLE 開機後狀態（不讀真 BIOS）
-        swi.rs          # SWI 0x00-0x2A dispatch
-        irq_stub.rs     # IRQ return／BIOS 讀取保護
-      state.rs          # 固定 little-endian snapshot
+        mod.rs                  # Bus、BusError、Region、memory map、I/O、WAITCNT/prefetch、IRQ、keypad
+        dma.rs                  # DMA0–3 與 FIFO special timing
+        timers.rs               # Timer0–3 prescaler／cascade／snapshot
+        savedata.rs             # SaveKind 偵測與 SRAM／Flash／EEPROM 狀態機
+      ppu.rs                    # Ppu scanline 狀態機、VCOUNT/DISPSTAT、HBlank/VBlank/VCount IRQ
+      renderer.rs               # PPU 軟體畫面合成（Mode 0–5、OBJ、Window、Mosaic、Blending）
+      snapshot.rs               # 90-byte header＋九段 payload snapshot 序列化與還原
+      sound.rs                  # Sound：PSG 四聲道 + DMA Sound FIFO A/B、32.768 kHz 混音
+      sha256.rs                 # 無外部依賴的 SHA-256（snapshot header 用）
+
+  gbaemu-python/                # PyO3 adapter（依賴 gbaemu-core + pyo3）
+    Cargo.toml                  # cdylib: gbaemu_native（maturin 模組名 _native）
+    pyproject.toml              # maturin build-backend
+    src/
+      lib.rs                    # #[pymodule] _native，匯出 #[pyclass] NativeCore
 ```
 
-Rust core 內部**不呼叫 Python**；所有硬體狀態在同一個 `Core` struct。FFI 只在
-`NativeCore` 的 public methods。
+- `gbaemu-core` 內部**完全不依賴 PyO3，也不回呼 Python**；所有硬體狀態集中在單一 `Core` struct。
+- `gbaemu-python` 只負責 FFI 邊界轉換與錯誤映射（`CoreError`/`CpuError` → `PyValueError`），由 Python 層的 [`native.py`](../../native.py) 包裝成高階 `NativeEmulator`。
 
-## HLE BIOS（production 必備）
+## HLE BIOS（production 預設）
 
-專案不以真實 BIOS 為執行前提。Rust core 必須內建進階 HLE：
+專案不以真實 BIOS 為執行前提。Rust core 內建進階 HLE：
 
-- **post-boot**：SP、mode、PC、IRQ 狀態、`0x02000000` header copy 與 GBATEK
-  文件化初值一致。
-- **SWI 0x00–0x2A**：Div、CpuSet/CpuFastSet、Bg/ObjAffineSet、BitUnPack、
-  LZ77/RL/Huffman、SoundDriver 系列（已文件化者）、MultiBoot/HardReset 等；
-  未文件化者依 strict／lenient 契約處理。
-- **IRQ stub**：HLE IRQ return 與 exception 行為一致。
-- **BIOS 讀取保護**：`pc_in_bios` 的可觀測語意；HLE 無真實 BIOS bytes，固定
-  近似值要明示，不得假裝等同真 BIOS。
-- **無 BIOS 檔案**：`NativeCore::new` 不需要 `bios_path`；`REQUIRE_BIOS` 僅為
-  legacy 相容性保留，不是 production 路徑。
+- **post-boot**：SP、mode、PC、IRQ 狀態、`0x02000000` header copy 與 GBATEK 文件化初值一致。
+- **SWI 0x00–0x2A**：Div、CpuSet／CpuFastSet、Bg／ObjAffineSet、BitUnPack、LZ77／RL／Huffman 等；未支援者回傳 `CpuError::HleUnsupported(u8)`。
+- **IRQ stub 與 BIOS 讀取保護**：維持 `pc_in_bios` 可觀測語意；無真實 BIOS 檔案時提供文件化近似值。
+- **選配真實 BIOS**：`NativeCore::load_bios(data)` 允許載入最多 16 KiB 真實 BIOS bytes；HLE 開機流程不變，只供應 BIOS 視窗讀值（例如測試 ROM 檢查 BIOS 讀取行為）。
 
-HLE 的驗收完全在專案內：post-boot hash、SWI 逐 byte 輸出、IRQ return、無 BIOS
-ROM smoke。真 BIOS 只可作使用者自備的 optional differential，不進 CI／wheel。
+## PyO3 邊界（`gbaemu._native::NativeCore`）
 
-## Python API 邊界
+目前實作於 `crates/gbaemu-python/src/lib.rs` 的主要方法：
 
 ```python
-core = NativeCore(rom_bytes, bios_bytes, config)
-core.set_buttons(mask)
-frame = core.run_frame(render=True, sound=True)
+core = NativeCore(rom_bytes, config_sha_32bytes, functional=False)
+core.load_bios(bios_bytes)  # 選配，<= 16 KiB
+core.set_render_enabled(True)
+core.set_sound_enabled(True)
+core.set_keyinput(mask)  # 10-bit active-low KEYINPUT
 
-core.framebuffer()          # memoryview，240*160*3
-core.read_memory(addr, n)
-core.write_memory(addr, data)
-core.save_state()           # bytes（Rust versioned payload）
-core.load_state(data)
-core.frame_index / core.cycles
+cycles, frame_index, halted, if_flags = core.run_frame(render=True)  # py.detach 釋放 GIL
+fb_bytes = core.framebuffer()  # PyBytes（240*160*3 RGB888）
+pcm_bytes = core.take_audio()  # PyBytes（32.768 kHz s16le stereo）
+
+core.read8(addr) / core.read16(addr) / core.read32(addr)
+core.write8(addr, val) / core.write16(addr, val) / core.write32(addr, val)
+core.region("ewram")  # bios/ewram/iwram/io/palette/vram/oam/rom/sram
+
+state_bytes = core.save_state()  # 完整 90-byte header + 9 段 payload
+core.load_state(state_bytes)
+core.save_kind()  # none/sram/flash64/flash128/eeprom512/eeprom8k
+core.save_ram() / core.load_save_ram(data)
+core.step() / core.peek_cycles()  # 單步與 cycle 預算守衛（breakpoint / run_until 用）
 ```
 
-- `run_frame` 是**唯一**熱邊界；內部跑 280,896 cycles，不逐 instruction 回 Python。
-- `framebuffer()` 回傳 memoryview／buffer protocol，避免每 frame 複製。
-- 可選 `drain_events()`：frame 結束後回傳 debug／IRQ ring，不當 callback。
-- 錯誤用 `PyResult`；panic 在 FFI 邊界 `catch_unwind`，不讓 Rust panic 穿過 Python。
+### 邊界現況與後續優化項
 
-## 執行緒與 GIL
+| 項目 | 目前實作 | 後續優化方向 |
+|---|---|---|
+| 熱路徑邊界 | `run_frame()` 一次跑滿 280,896 cycles，不在 frame 內回呼 Python | 維持單一 frame 邊界 |
+| GIL | `run_frame()` 已以 `py.detach()` 釋放 GIL，支援多執行緒與 3.14t | 維持單獨 `Core` 實例無鎖並行 |
+| Framebuffer／Bytes | `framebuffer()`／`take_audio()`／`save_state()`／`region()`／`save_ram()` 直接回傳 `PyBytes` | 視需求補零拷貝 buffer protocol／memoryview |
+| Debug／Events | 無 Rust event ring；有 breakpoint 或 `run_until()` 時由 Python 逐指令呼叫 `step()` | 以 Rust ring buffer 在邊界一次回傳事件 |
+| 渲染開關 | `NativeEmulator.step_frame(render=...)` 已透傳至 Rust `CoreConfig.render` | 與 Python reference `VideoMode.FRAMEBUFFER` 語意一致 |
 
-- `NativeCore` 內部狀態 `Send`；每個 `GBAEnv` 擁有自己的 core。
-- `run_frame` 用 `py.allow_threads(|| ...)` 放掉 GIL；free-threaded CPython 3.14
-  可以真正多 env 並行。
-- Python 只在 frame 邊界讀 framebuffer／state；不共享 core。
+## Timing Model
+
+- **`CoreConfig.functional = false`（預設，`TimingModel::Mgba`）**：硬體 waitstate 模型——IWRAM 1 cycle、EWRAM（16-bit bus）3／6、VRAM／Palette 2、ROM 依 `WAITCNT`（含 prefetch／stall）與 mGBA 式 active-region accounting。GUI（`GbaApp`）與硬體 timing 測試皆使用此模式。
+- **`CoreConfig.functional = true`（`TimingModel::Legacy`）**：近似模式（記憶體存取視為 1 cycle），與 Python reference 的 `TimingMode.FUNCTIONAL` 對齊。
+- `NativeEmulator` 會依 `EmulatorConfig.timing is TimingMode.FUNCTIONAL` 自動將對應的 `functional` 旗標傳給 `NativeCore`，確保雙 backend 在相同設定下可 lockstep 比對。
+
+## Renderer（Rust 實作）
+
+位於 `crates/gbaemu-core/src/renderer.rs` 與 `ppu.rs`：
+
+1. **逐 scanline 繪製**：`Ppu::advance()` 在每條可見 scanline（0–159）進入 HBlank 時記錄行號至 `completed_lines`；`Core::step()` 於 IRQ 檢查後呼叫 `render_completed_scanlines()` 逐線繪製，讓 mid-frame raster effect 與硬體一致。若整個 frame 沒有任何逐線事件，才在 frame 尾端整張重畫。
+2. **OBJ 預篩選**：`collect_line_sprites()` 每條 scanline 只掃描一次 OAM（含 affine 邊界與 mosaic），避免在 pixel loop 內逐像素掃描 128 個 OAM entry。
+3. **OBJ vs BG 同 priority**：依 GBATEK Video/OBJ「Priority」，`consider_obj!` 以 `<=` 比較確保同優先權時 OBJ 覆蓋 BG0–3。
+4. **BLDCNT 效果模式**：bit 6–7 為 2-bit mode（0=none、1=alpha、2=變亮、3=變暗），2nd target 在 bit 8–13；同時支援正常 window 與 OBJ window（attr0 mode 2）。
+5. **Bitmap modes（3／4／5）**：以 BG2 實作並疊加 OBJ（tile 512–1023）、window、alpha／fade；Mode 4 的 index 0 透明；Mode 5 限左上 160×128，其餘顯示 backdrop。
+6. **輸出格式**：直接寫入 packed RGB888 `Core::framebuffer`（240×160×3）。
+
+## Audio（Rust 實作）
+
+位於 `crates/gbaemu-core/src/sound.rs`（與 Python `audio/sound.py` 同演算法）：
+
+- PSG 四聲道（Square 1/2、Wave、Noise）內部 262.144 kHz（每 64 CPU cycles 一次 tick），frame sequencer 512 Hz（length 256 Hz、sweep 128 Hz、envelope 64 Hz）。
+- DMA Sound FIFO A/B 由 Timer 0/1 溢位取樣。
+- 每 512 CPU cycles 輸出 1 個 32.768 kHz s16le stereo sample，於 frame 邊界由 `take_audio()` 取出。
 
 ## Snapshot 格式
 
-- Rust 產生固定 little-endian payload（版本、欄位順序固定）。
-- Python 加上外層 magic／version／CRC／ROM hash；`save_state` 回傳完整 bytes。
-- 不用會漂移的 `serde` 預設格式；欄位明確編碼，快照可跨版本比對。
-- differential：Python reference 與 Rust core 對同 ROM／輸入／cycle 產生相同
-  RAM／VRAM／framebuffer hash。
+- `Core::save_state_with_hashes(rom_sha, config_sha)` 直接產生完整的 **90-byte little-endian header（`GEMU` magic、version 1、emu_ver、ROM SHA-256、config SHA-256、payload length、CRC-32）＋ 9 段 payload**（`CPU`、`BUS`、`PPU`、`DMA`、`TMR`、`IRQ`、`KEY`、`CRT`、`SCH`）。
+- 不使用會隨版本漂移的自動序列化格式（如 `serde` 預設編碼）；所有欄位以明確 little-endian helper 編解碼，與 Python `state/snapshot.py` 格式完全一致且可互通。
+- `NativeEmulator.load_state()` 會先用 Python `parse_snapshot()` 檢查 ROM／config SHA-256，再交由 Rust `Core::load_state()` 驗證 CRC 與還原各子系統狀態。
 
-## Renderer（Rust 版）
+## Build 與 Wheel 流程
 
-Renderer 仍然是 `VRAM + Palette + OAM + PPU regs` 的純函式，但用 Rust 實作：
-
-1. **逐 scanline 繪製**：`Ppu::advance()` 在每條可見 line 進入 HBlank 時記錄
-   line 編號，`Core::step()` 於 IRQ 進場後（handler 尚未執行）把這些 line 交給
-   `render_scanlines(y0, y1)`。這與 Python `ppu.advance()` 的時序一致，所以
-   mid-frame 改 `DISPCNT`／`BGxCNT`／OAM 的 raster effect（suite「Layer
-   toggle 2」）與實際硬體相同。整個 frame 都沒有 line 事件時（極端防禦路徑）
-   才退回 frame 尾端整張重畫。
-2. 以 scanline／layer buffer 合成；固定 priority bucket，不在 pixel loop 配置
-   `Vec`。
-3. **OBJ vs BG 同 priority**：GBATEK Video/OBJ「Priority」規定 OBJ 在上層，
-   `render_mode0` 的 OBJ 用 `consider_obj!`（`<=` 比較）搶贏 BG0-3。
-4. **OBJ 每條 scanline 只解析一次**：`collect_line_sprites()` 預先篩出覆蓋該
-   線的 OBJ（含 affine 邊界、mosaic 後的 y），pixel loop 只走幾個 candidate。
-   之前每個 pixel 掃 128 個 OAM entry，Pinball 這類滿畫面 sprite 的遊戲要
-   ~20 ms/frame；改完 ~0.4 ms/frame。
-5. **BLDCNT 效果模式**：bit6-7 是 2-bit mode（0=none、1=alpha、2=變亮、
-   3=變暗），2nd target 在 bit8-13。舊碼當兩個 enable bit 用，`0x00FF`
-   會被當成 alpha＋EVA=0 → 全部變黑（Pinball logo 黑白）。
-6. **Bitmap modes（3/4/5）** 以 BG2 實作：`render_bitmap_mode()` 疊 OBJ
-   （tile 512-1023）、window、alpha/fade；mode 4 的 index 0 透明、mode 5 只有
-   左上 160x128，超出範圍顯示 backdrop。
-7. framebuffer 直接寫 packed RGB888；RL observation 由 Python 端 numpy 降取樣，
-   或 Rust 直接輸出 resize（可選）。
-8. 單 text BG、無 OBJ/window 的 fast path 保留（Python renderer 已驗證）。
-
-## Timing model（Rust 版）
-
-- `CoreConfig.functional`（預設 `false`）＝硬體 waitstate 模型：IWRAM 1 cycle、
-  EWRAM（16-bit bus）3／6、VRAM/Palette 2、ROM 依 `WAITCNT`（含 prefetch／
-  stall）、`mgba_timing` 的 pipeline offset。GUI（native backend）與 suite_probe
-  都用這個模式。
-- `functional: true` 是舊的近似模式（所有存取 1 cycle），只用於對照測試；
-  舊的 Rust core 預設就是這個模式，代價是 **EWRAM 同 IWRAM 一樣快**，RetroRegen
-  「BUS TIMING」會把 EWRAM 標成 `FAST?`（實測 834 cycles，同 IWRAM）。
-- Python reference 預設仍是 `TimingMode.FUNCTIONAL`（快）；要做硬體 timing 對照
-  時兩邊都要明確設成 timed／`functional: false`，否則 cycle 數不可比。
-
-## Build／packaging
-
-目前 adapter 是獨立的 `crates/gbaemu-python`（PyO3 + `gbaemu-core` path dependency），
-extension module 名稱為 `gbaemu._native`。最簡單的 build／wheel 流程：
+最簡建置方式（詳見 [`PACKAGING.md`](../guides/PACKAGING.md)）：
 
 ```powershell
-.\\venv\\Scripts\\python.exe tools\\build_wheel.py
+.\venv\Scripts\python.exe tools\build_wheel.py
 ```
 
-腳本會：
+腳本步驟：
 
-1. `maturin build --release` 產生 PyO3 extension。
-2. 從 wheel 取出 `_native.pyd`（或 `.so`／`.dylib`）放到套件根，讓 source-tree
-   `import gbaemu._native` 可用。
-3. `pip wheel .` 產生含 platform tag 的 `gbaemu-*.whl`（`setup.py` 的
-   `has_ext_modules()` 會把 wheel 標成非 pure）。
+1. 清除殘留的 `build/`、`*.egg-info`、`dist_native/`。
+2. 執行 `maturin build --release --manifest-path crates/gbaemu-python/Cargo.toml`。
+3. 從產出的 native wheel 抽出 `_native.pyd`（或 `.so`／`.dylib`）放到套件根目錄，讓開發樹可直接 `import gbaemu._native`。
+4. 設定 `GBAEMU_NATIVE_WHEEL=1` 並執行 `pip wheel . --no-deps -w dist`，產生含 platform tag 的 `gbaemu-*.whl`。
 
-- 沒有 native extension 的環境仍用 Python reference；`NativeEmulator` 匯入時才
-  會要求 `gbaemu._native`。
-- CI：Rust fmt/clippy/test＋Python pytest；wheel 上傳前跑 ROM smoke。
+CI 自動化：
 
-## 遷移階段
-
-搬遷的保留／刪除規則見 [`MIGRATION.md`](MIGRATION.md)：舊 Python 實作在新 Rust core 通過 G0–G8 前保持 canonical，不刪除。
-
-1. **Rust skeleton**：`NativeCore` + bus/memory map + CPU ARM/THUMB；先跑 CPU
-   differential tests。
-2. **PPU/timing**：scanline、IRQ、DMA、timer；framebuffer hash 對 Python reference。
-3. **Emulator adapter**：`Emulator` 背後改成 `NativeCore`；Python facade 不變。
-4. **Snapshot／RL**：state bytes、`GBAEnv`、process pool。
-5. **移除 Cython production 路徑**：`cpu/core.pyx`、`cpu/*.pyd` 只留測試。
-
-## 為何不再用「同源 Cython」
-
-舊設計假設「把 Python 模組原地編譯」就能加速；實測顯示：
-
-- `.pxd` 只 cdef 欄位，無法把 `list[int]` 變成 C array；
-- block runner 仍要 Python `_arm_cycles()`／bus read/write；
-- 每條 instruction 的 Python 邊界才是成本。
-
-Rust 的邊界是一次 frame，不是一次 instruction。這是質變，不是再優化幾個
-Python function。
-
-## 與現有 Python reference 的關係
-
-- Python core／renderer 保留為 reference 與無 native extension 的開發 fallback。
-- 測試仍以 Python reference 產生 golden；Rust core 必須通過同一組 differential。
-- 不在 Python 與 Rust 各維護一份「正式」邏輯；Rust 是 production，Python 是
-  reference／test oracle。
-
-## 與舊 `native/` 的差異
-
-- 這次不是「同一批 Python 模組的 Cython 編譯版」，而是**新的 Rust native core**。
-- Python API／RL／UI 完全不變；`Emulator` 是 adapter。
-- 只有一個 native 實作（Rust），不再有 Python／Cython／Rust 三套正式 core。
+- `.github/workflows/rust.yml`：執行兩個 crate 的 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 與 `Code comment policy`。
+- `.github/workflows/wheels.yml`：同時建置純 Python wheel（`py3-none-any`）與各 Python 版本（3.11–3.14 / 3.14t）的 Windows native wheel。

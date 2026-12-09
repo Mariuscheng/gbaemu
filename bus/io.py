@@ -1,13 +1,13 @@
 """GBA I/O 暫存器（規格 §3.4；GBATEK: GBA I/O Map）。
 
-Phase 2 先實作 CPU／PPU／輸入需要的核心暫存器：
+實作核心 I/O 暫存器與子系統委派（PPU／DMA／timer／sound／keypad）：
 
-* ``DISPCNT``（0x000）、``DISPSTAT``（0x004）、``VCOUNT``（0x006）
+* ``DISPCNT``（0x000）、``DISPSTAT``（0x004）、``VCOUNT``（0x006）與 BG／OBJ／Window／Blend 暫存器
 * ``KEYINPUT``（0x130，active-low）、``KEYCNT``（0x132）
 * ``IE``（0x200）、``IF``（0x202）、``IME``（0x208）、``WAITCNT``（0x204）
-* ``POSTFLG``（0x300）、``HALTCNT``（0x301；Phase 3 才處理 halt）
+* ``POSTFLG``（0x300）、``HALTCNT``（0x301）
 
-其餘位址以 raw storage 保存（Phase 2/3 逐項補語意，不會 silently 消失）。
+其餘未特化位址以 raw storage 保存。
 
 # GBATEK: GBA I/O Map - 4000000h-40003FFh 區域；LCD I/O Registers；
 # GBA Keypad Input - KEYINPUT active-low；GBA Interrupt Control - IME/IE/IF
@@ -333,7 +333,9 @@ class IoRegisters:
     _STATE = struct.Struct("<IIIB")
 
     def export_state(self) -> bytes:
-        return bytes(self._bytes) + self._STATE.pack(self._ie, self._if, self._ime, 1 if self.halt_requested else 0)
+        return bytes(self._bytes) + self._STATE.pack(
+            self._ie, self._if, self._ime, 1 if self.halt_requested else 0
+        )
 
     def load_state(self, data: bytes) -> None:
         if len(data) != IO_SIZE + self._STATE.size:

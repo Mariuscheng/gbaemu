@@ -28,9 +28,7 @@ class GbaemuDistribution(Distribution):
 
 setup(
     distclass=GbaemuDistribution,
-    package_data={"gbaemu": ["_native.pyd", "_native.so", "_native.dylib"]}
-    if _HAS_NATIVE
-    else {},
+    package_data={"gbaemu": ["_native.pyd", "_native.so", "_native.dylib"]} if _HAS_NATIVE else {},
     exclude_package_data={}
     if _HAS_NATIVE
     else {"gbaemu": ["_native.pyd", "_native.so", "_native.dylib"]},

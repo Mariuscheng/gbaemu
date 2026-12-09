@@ -1,4 +1,4 @@
-"""PPU：scanline 狀態機、VCOUNT／DISPSTAT、事件與 Mode 3 繪製。
+"""PPU：scanline 狀態機、VCOUNT／DISPSTAT、HBlank 逐線繪製與事件排程。
 
 時序依規格 §3.6.6（GBATEK: LCD Dimensions and Timings）：
 
@@ -20,16 +20,15 @@ from dataclasses import dataclass
 
 from ..api_types import EmulatorEvent, EventKind
 from ..bus.io import IRQ_HBLANK, IRQ_VBLANK, IRQ_VCOUNT
-from .renderer import render_frame
 from ..timing import (
     PPU_FRAME_CYCLES,
     PPU_HBLANK_START,
     PPU_LINE_CYCLES,
     PPU_TOTAL_LINES,
-    PPU_TOTAL_LINES,
     PPU_VBLANK_START,
     PPU_VISIBLE_LINES,
 )
+from .renderer import render_frame
 
 
 @dataclass(slots=True)
@@ -44,7 +43,7 @@ class PpuState:
 
 
 class Ppu:
-    """scanline/event 驅動的 PPU（Phase 2：Mode 3）。"""
+    """scanline／event 驅動的 PPU（Python reference 實作）。"""
 
     def __init__(self) -> None:
         self.state = PpuState(

@@ -67,7 +67,7 @@ def _pick_rom() -> Path:
         try:
             return candidates[int(answer) - 1]
         except (ValueError, IndexError):
-            raise SystemExit(f"無效編號：{answer}")
+            raise SystemExit(f"無效編號：{answer}") from None
 
     print("找不到 .gba ROM。")
     answer = input("請輸入 ROM 路徑（Enter 取消）：").strip().strip('"')

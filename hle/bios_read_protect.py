@@ -16,7 +16,7 @@ from __future__ import annotations
 HLE_BIOS_READ_VALUE = 0x00000000
 
 
-def hle_bios_read(address: int, width: int) -> int:  # noqa: ARG001 - 介面保留位址
+def hle_bios_read(_address: int, width: int) -> int:
     """回傳 HLE BIOS 區域的固定近似讀值。"""
 
     if width not in (1, 2, 4):

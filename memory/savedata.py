@@ -12,6 +12,7 @@
                   （寫：bit0 為資料位；讀：回傳 0 或 1）
 """
 
+import os
 from pathlib import Path
 
 
@@ -31,12 +32,27 @@ def legacy_save_path_for(rom_path: str | Path) -> Path:
     return Path(str(rom_path) + ".sav")
 
 
+def iter_save_paths(rom_path: str | Path) -> tuple[Path, Path]:
+    """依優先序回傳電池存檔候選路徑：新式 ``<stem>.sav``、舊式 ``<name>.sav``。"""
+
+    return (save_path_for(rom_path), legacy_save_path_for(rom_path))
+
+
+def write_save_atomic(target: Path, data: bytes) -> None:
+    """以同目錄暫存檔＋ ``os.replace`` 原子寫入電池存檔。"""
+
+    temporary = target.with_name(target.name + ".tmp")
+    temporary.write_bytes(data)
+    os.replace(temporary, target)
+
+
 class SaveSRAM:
     """SRAM 32KB：直接 byte 存取（資料匯流排 8-bit，16/32-bit 存取重複 byte）"""
+
     kind = "SRAM"
 
     def __init__(self):
-        self.data = bytearray(b"\xFF" * 0x8000)
+        self.data = bytearray(b"\xff" * 0x8000)
 
     def read8(self, off):
         return self.data[off & 0x7FFF]
@@ -77,13 +93,14 @@ class SaveFlash:
       A0h = 寫入單 byte（下一個 byte 寫入即生效）
     128K 版：bank 切換 = 寫 0x0E000000（offset 0）
     """
+
     kind = "Flash"
 
     def __init__(self, size):
-        self.size = size                    # 0x10000 或 0x20000
-        self.data = bytearray(b"\xFF" * size)
+        self.size = size  # 0x10000 或 0x20000
+        self.data = bytearray(b"\xff" * size)
         self.bank = 0
-        self.seq = 0                        # 0=idle 1=收到 AA 2=收到 55 3=erase 5=write
+        self.seq = 0  # 0=idle 1=收到 AA 2=收到 55 3=erase 5=write
         self.id_mode = False
 
     def _offset(self, off):
@@ -93,8 +110,8 @@ class SaveFlash:
         if self.id_mode:
             o = off & 1
             if o == 0:
-                return 0x62 if self.size > 0x10000 else 0xBF   # manufacturer
-            return 0x13 if self.size > 0x10000 else 0xD4       # device
+                return 0x62 if self.size > 0x10000 else 0xBF  # manufacturer
+            return 0x13 if self.size > 0x10000 else 0xD4  # device
         return self.data[self._offset(off)]
 
     def read16(self, off):
@@ -121,7 +138,7 @@ class SaveFlash:
             if o == 0x5555 and value == 0xAA:
                 self.seq = 1
                 return
-            if self.size > 0x10000 and o == 0:      # 128K：bank 切換
+            if self.size > 0x10000 and o == 0:  # 128K：bank 切換
                 self.bank = value & 1
                 return
             return
@@ -139,7 +156,7 @@ class SaveFlash:
             else:
                 self.seq = 0
             return
-        if self.seq == 3:                           # erase 指令中
+        if self.seq == 3:  # erase 指令中
             if o == 0x5555 and value == 0xAA:
                 self.seq = 4
             else:
@@ -147,19 +164,19 @@ class SaveFlash:
             return
         if self.seq == 4:
             if o == 0x2AAA and value == 0x55:
-                self.seq = 6                       # 等 10h/30h
+                self.seq = 6  # 等 10h/30h
             else:
                 self.seq = 0
             return
         if self.seq == 6:
-            if o == 0x5555 and value == 0x10:      # 全部抹除
-                self.data[:] = b"\xFF" * self.size
-            elif value == 0x30:                    # 4KB 扇區抹除
+            if o == 0x5555 and value == 0x10:  # 全部抹除
+                self.data[:] = b"\xff" * self.size
+            elif value == 0x30:  # 4KB 扇區抹除
                 base = self._offset(off) & ~0xFFF
-                self.data[base:base + 0x1000] = b"\xFF" * 0x1000
+                self.data[base : base + 0x1000] = b"\xff" * 0x1000
             self.seq = 0
             return
-        if self.seq == 5:                          # 寫入模式：下一個 byte
+        if self.seq == 5:  # 寫入模式：下一個 byte
             self.data[self._offset(off)] = value & self.data[self._offset(off)]
             # Flash 只能把 1 變 0（抹除後才能回復 1）
             self.seq = 0
@@ -188,20 +205,21 @@ class SaveEEPROM:
     寫入：'10' + 位址 + 64 data + '0'(stop) → 寫入 8 bytes
     閒置時讀取回傳 1（Ready）
     """
+
     kind = "EEPROM"
 
     def __init__(self, size):
-        self.size = size                    # 0x200 或 0x2000
+        self.size = size  # 0x200 或 0x2000
         self.n_addr = 6 if size == 0x200 else 14
-        self.data = bytearray(b"\xFF" * size)
-        self.bits = 0                       # 已收到的指令位元數
-        self.mode = None                    # None / "read" / "write"
+        self.data = bytearray(b"\xff" * size)
+        self.bits = 0  # 已收到的指令位元數
+        self.mode = None  # None / "read" / "write"
         self.addr = 0
-        self.buf = 0                        # 64-bit 資料累積（MSB first）
-        self.reading = False                # 讀取輸出階段
+        self.buf = 0  # 64-bit 資料累積（MSB first）
+        self.reading = False  # 讀取輸出階段
         self.read_count = 0
         self.read_page = 0
-        self._left = None                   # DMA 串流剩餘位元數（位址寬度判斷用）
+        self._left = None  # DMA 串流剩餘位元數（位址寬度判斷用）
 
     def begin_stream(self, n):
         """DMA 串流開始：告知今次 transfer 總位元數
@@ -228,61 +246,61 @@ class SaveEEPROM:
     def read_bit(self):
         """每個讀取存取回傳一個 bit（0/1）"""
         if not self.reading:
-            return 1                        # 閒置：Ready
+            return 1  # 閒置：Ready
         c = self.read_count
         self.read_count += 1
-        if c < 4:                           # 4 個忽略位
+        if c < 4:  # 4 個忽略位
             return 0
-        if c < 68:                          # 64 個資料位（MSB first）
+        if c < 68:  # 64 個資料位（MSB first）
             page = self.read_page
             word = 0
             for k in range(8):
                 word |= self.data[page * 8 + k] << (8 * k)
             return (word >> (63 - (c - 4))) & 1
-        self.reading = False                # 讀完 → 回 Ready
+        self.reading = False  # 讀完 → 回 Ready
         return 1
 
     def write_bit(self, bit):
         """每個寫入存取送進一個 bit（DMA 串流：位址寬度動態；否則固定寬度）"""
         bit &= 1
-        left = self._left                   # 剩餘位元數（含當前位）
+        left = self._left  # 剩餘位元數（含當前位）
         if left is not None and left > 0:
             self._left = left - 1
-        if self.reading:                    # 讀取中寫入 → 結束讀取
+        if self.reading:  # 讀取中寫入 → 結束讀取
             self.reading = False
-        if left is None or left <= 0:       # 單一存取：固定寬度（向後相容）
+        if left is None or left <= 0:  # 單一存取：固定寬度（向後相容）
             self._write_bit_fixed(bit)
             return
         # ── DMA 串流：動態位址寬度 ──
-        if self.bits == 0:                  # 第 1 個指令位
+        if self.bits == 0:  # 第 1 個指令位
             self._cmd = bit
             self.bits = 1
             return
-        if self.bits == 1:                  # 第 2 個指令位
+        if self.bits == 1:  # 第 2 個指令位
             if self._cmd == 1 and bit == 1:
                 self.mode = "read"
             elif self._cmd == 1 and bit == 0:
                 self.mode = "write"
             else:
-                self._reset_cmd()           # '0x' 開頭：非協定 → 重同步
+                self._reset_cmd()  # '0x' 開頭：非協定 → 重同步
                 return
             self.bits = 2
             self.addr = 0
             self.buf = 0
             return
         if self.mode == "write":
-            if left > 65:                   # 位址位（總長 − 65 之前）
+            if left > 65:  # 位址位（總長 − 65 之前）
                 self.addr = (self.addr << 1) | bit
                 self.bits += 1
                 return
-            if left > 1:                    # 64 個資料位
+            if left > 1:  # 64 個資料位
                 self.buf = ((self.buf << 1) | bit) & 0xFFFFFFFFFFFFFFFF
                 return
-            if left == 1:                   # 停止位 → 寫入頁面
+            if left == 1:  # 停止位 → 寫入頁面
                 self._commit_page()
             return
         if self.mode == "read":
-            if left > 1:                    # 位址位（最後一位 = '0' 終止）
+            if left > 1:  # 位址位（最後一位 = '0' 終止）
                 self.addr = (self.addr << 1) | bit
                 self.bits += 1
                 return
@@ -292,28 +310,28 @@ class SaveEEPROM:
             self.read_page = self.addr & (self.size // 8 - 1)
             self._reset_cmd()
             return
-        self._reset_cmd()                   # 其他狀態：重同步
+        self._reset_cmd()  # 其他狀態：重同步
 
     def _write_bit_fixed(self, bit):
         """固定寬度解析（CPU 單一存取／無串流提示時）"""
-        if self.bits == 0:                  # 第 1 個指令位
+        if self.bits == 0:  # 第 1 個指令位
             self._cmd = bit
             self.bits = 1
             return
-        if self.bits == 1:                  # 第 2 個指令位
+        if self.bits == 1:  # 第 2 個指令位
             if self._cmd == 1 and bit == 1:
                 self.mode = "read"
             elif self._cmd == 1 and bit == 0:
                 self.mode = "write"
             else:
-                self._reset_cmd()           # '0x' 開頭：非協定 → 重同步
+                self._reset_cmd()  # '0x' 開頭：非協定 → 重同步
                 return
             self.bits = 2
             self.addr = 0
             self.buf = 0
             return
         if self.mode == "read":
-            if self.bits < 2 + self.n_addr:     # 收位址（MSB first）
+            if self.bits < 2 + self.n_addr:  # 收位址（MSB first）
                 self.addr = (self.addr << 1) | bit
                 self.bits += 1
                 return
@@ -324,18 +342,18 @@ class SaveEEPROM:
             self._reset_cmd()
             return
         if self.mode == "write":
-            if self.bits < 2 + self.n_addr:     # 收位址（MSB first）
+            if self.bits < 2 + self.n_addr:  # 收位址（MSB first）
                 self.addr = (self.addr << 1) | bit
                 self.bits += 1
                 return
-            if self.bits < 2 + self.n_addr + 64:    # 收 64 data bits
+            if self.bits < 2 + self.n_addr + 64:  # 收 64 data bits
                 self.buf = ((self.buf << 1) | bit) & 0xFFFFFFFFFFFFFFFF
                 self.bits += 1
                 return
             # stop bit → 寫入頁面
             self._commit_page()
             return
-        self._reset_cmd()                   # 其他狀態：重同步
+        self._reset_cmd()  # 其他狀態：重同步
 
     def export(self):
         return bytes(self.data)
@@ -348,7 +366,7 @@ def detect_save(rom):
     """由 ROM 內容偵測存檔類型；回傳實例或 None"""
     i = rom.find(b"EEPROM_V")
     if i != -1:
-        tail = rom[i + 8:i + 12]
+        tail = rom[i + 8 : i + 12]
         size = 0x200 if tail[:2] in (b"11",) or tail[:3] == b"120" else 0x2000
         return SaveEEPROM(size)
     if rom.find(b"SRAM_V") != -1 or rom.find(b"SRAM_F_V") != -1:

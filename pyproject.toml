@@ -25,7 +25,7 @@ classifiers = [
 # 核心模擬器零外部依賴；RL 需要 numpy（gymnasium 由 check_env 選配）。
 [project.optional-dependencies]
 rl = ["numpy>=1.24", "gymnasium>=1.0"]
-dev = ["pytest>=8", "pillow"]
+dev = ["pytest>=8", "pillow", "ruff>=0.17", "mypy>=2.4"]
 ui = ["pygame-ce>=2.5"]
 
 [project.scripts]
@@ -51,3 +51,22 @@ include-package-data = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+extend-exclude = ["tools", "tests", "build", "dist", "dist_native", "venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "BLE", "ARG", "ERA"]
+
+[tool.ruff.format]
+line-ending = "lf"
+
+[tool.mypy]
+python_version = "3.11"
+files = ["."]
+exclude = '(^|/)(tools|tests|build|dist|dist_native|venv|__pycache__)/'
+ignore_missing_imports = true
+warn_unused_configs = true
+warn_unused_ignores = true

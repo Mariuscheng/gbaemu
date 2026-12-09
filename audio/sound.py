@@ -18,6 +18,7 @@ DMA Sound 的取樣由 timer 0/1 溢位推動（SOUNDCNT_H bit10/14 選擇），
 from __future__ import annotations
 
 import struct
+from collections.abc import Callable
 
 SOUND_BASE = 0x04000060
 SOUND_SIZE = 0x50  # 0x060..0x0AF
@@ -88,7 +89,7 @@ class SoundController:
         self._cycle_accumulator = 0
         self._pcm = bytearray()
         self.enabled = False  # AudioMode.BUFFERED 時由 Emulator 開啟
-        self.fifo_dma_request = None  # callback(channel)
+        self.fifo_dma_request: Callable[[int], None] | None = None  # callback(channel)
         self._suppress_dma = False
         self.ch1 = _Square()
         self.ch2 = _Square()
@@ -272,12 +273,15 @@ class SoundController:
     def _check_fifo_dma(self) -> None:
         if self._suppress_dma:
             return
+        request = self.fifo_dma_request
+        if request is None:
+            return
         for channel in (0, 1):
             if not self._fifo_enabled(channel):
                 continue
             fifo = self.fifo_a if channel == 0 else self.fifo_b
             if len(fifo) <= 16:
-                self.fifo_dma_request(channel + 1)  # FIFO A → DMA1、B → DMA2
+                request(channel + 1)  # FIFO A → DMA1、B → DMA2
 
     # ------------------------------------------------------------------
     # 取樣 / 混音
@@ -460,8 +464,8 @@ class SoundController:
         soundcnt_l = self._get16(0x20)
         soundcnt_h = self._get16(0x22)
         volume_num, volume_den = {0: (1, 4), 1: (1, 2)}.get(soundcnt_h & 3, (1, 1))
-        master_right = (((soundcnt_l >> 0) & 7) + 1)
-        master_left = (((soundcnt_l >> 4) & 7) + 1)
+        master_right = ((soundcnt_l >> 0) & 7) + 1
+        master_left = ((soundcnt_l >> 4) & 7) + 1
         enable_right = (soundcnt_l >> 8) & 0xF
         enable_left = (soundcnt_l >> 12) & 0xF
         master = self.master_enabled()

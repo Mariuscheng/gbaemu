@@ -1,0 +1,14 @@
+# Clippy 共用設定。`cargo clippy` 由 repo root 或 crate 目錄執行都會向上搵到。
+# 對應的 lint（disallowed_types／disallowed_methods）在兩個 Cargo.toml 的
+# [lints.clippy] 開啟；規則說明見 docs/architecture/ARCHITECTURE.md。
+
+disallowed-types = [
+  { path = "std::rc::Rc", reason = "Core 採用單一 owner；共享狀態會令 borrow 檢查變成 runtime check。" },
+  { path = "std::cell::RefCell", reason = "interior mutability 會帶嚟 runtime borrow panic；改用 &mut 或 step 後的 event queue。" },
+]
+
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "timing 只用整數 cycle；wall clock 會破壞 deterministic replay。" },
+  { path = "std::time::SystemTime::now", reason = "timing 只用整數 cycle；wall clock 會破壞 deterministic replay。" },
+  { path = "std::process::exit", reason = "library 應該回傳 error；exit code 由 CLI 決定。" },
+]

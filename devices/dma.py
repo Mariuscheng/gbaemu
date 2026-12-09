@@ -138,11 +138,15 @@ class DmaController:
         if field == "sad":
             shift = (offset & 2) * 8
             mask = 0xFFFF << shift
-            self._latched[index][0] = (self._latched[index][0] & ~mask & 0xFFFFFFFF) | (value << shift)
+            self._latched[index][0] = (self._latched[index][0] & ~mask & 0xFFFFFFFF) | (
+                value << shift
+            )
         elif field == "dad":
             shift = (offset & 2) * 8
             mask = 0xFFFF << shift
-            self._latched[index][1] = (self._latched[index][1] & ~mask & 0xFFFFFFFF) | (value << shift)
+            self._latched[index][1] = (self._latched[index][1] & ~mask & 0xFFFFFFFF) | (
+                value << shift
+            )
         elif field == "cnt_l":
             self._latched[index][2] = value
         elif field == "cnt_h":
@@ -267,9 +271,8 @@ class DmaController:
             raise RuntimeError("DMA 尚未接上 bus")
 
         save = getattr(getattr(self._bus, "cartridge", None), "save", None)
-        if save is not None and save.kind == "EEPROM":
-            if 0x0D000000 <= channel.dest < 0x0E000000:
-                save.begin_stream(count)
+        if save is not None and save.kind == "EEPROM" and 0x0D000000 <= channel.dest < 0x0E000000:
+            save.begin_stream(count)
 
         src_start = channel.source
         dst_start = channel.dest
@@ -377,9 +380,16 @@ class DmaController:
                     cost += 1
             elif seq_bit and not prefetch:
                 cost -= 1
-        elif dst_rom and not src_rom and prefetch and not seq_bit:
-            cost += 1
-        elif src_rom and not dst_rom and prefetch and seq_bit:
+        elif (
+            dst_rom
+            and not src_rom
+            and prefetch
+            and not seq_bit
+            or src_rom
+            and not dst_rom
+            and prefetch
+            and seq_bit
+        ):
             cost += 1
         return cost
 

@@ -2,9 +2,10 @@
 //!
 //! 這是 opt-in backend；Python reference 仍是默認。
 
-use gbaemu_core::{sha256, Core, CoreConfig, SaveKind, TimingModel};
+use gbaemu_core::{Core, CoreConfig, SaveKind, TimingModel, sha256};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 
 #[pyclass]
 struct NativeCore {
@@ -21,7 +22,7 @@ impl NativeCore {
     fn new(rom: Vec<u8>, config_sha: Vec<u8>, functional: bool) -> PyResult<Self> {
         let config = CoreConfig {
             functional,
-            // Python reference 的 FUNCTIONAL 用近似 cycle model，對應
+            // mGBA: Python reference 的 FUNCTIONAL 用近似 cycle model，對應
             // Rust 的 Legacy timing model（mgba_timing = false）；
             // TIMED／TRACE 用 mGBA accounting。
             timing_model: if functional {
@@ -31,8 +32,8 @@ impl NativeCore {
             },
             ..CoreConfig::default()
         };
-        let core = Core::new(rom, config)
-            .map_err(|error| PyValueError::new_err(format!("{error:?}")))?;
+        let core =
+            Core::new(rom, config).map_err(|error| PyValueError::new_err(format!("{error:?}")))?;
         let rom_sha = sha256(&core.bus.rom);
         let config_sha: [u8; 32] = config_sha
             .as_slice()
@@ -74,10 +75,12 @@ impl NativeCore {
     fn reset(&mut self) -> PyResult<()> {
         let rom = self.core.bus.rom.clone();
         let config = self.core.config();
-        // 真機 reset 唔會清 battery-backed save；重建 Core 之後要放返。
+        let sound_enabled = self.core.bus.sound_enabled;
+        // HARDWARE: 真機 reset 唔會清 battery-backed save；重建 Core 之後要放返。
         let save = self.core.bus.sram.clone();
-        self.core = Core::new(rom, config)
-            .map_err(|error| PyValueError::new_err(format!("{error:?}")))?;
+        self.core =
+            Core::new(rom, config).map_err(|error| PyValueError::new_err(format!("{error:?}")))?;
+        self.core.bus.sound_enabled = sound_enabled;
         if save.len() == self.core.bus.sram.len() {
             self.core.bus.sram.copy_from_slice(&save);
         }
@@ -87,18 +90,22 @@ impl NativeCore {
         Ok(())
     }
 
-    fn run_frame(&mut self) -> PyResult<(u32, u64, bool, u16)> {
-        self.core
-            .run_frame()
-            .map(|frame| {
-                (
-                    frame.cycles as u32,
-                    self.core.frame_index,
-                    self.core.cpu.halted,
-                    self.core.bus.if_,
-                )
-            })
-            .map_err(|error| PyValueError::new_err(format!("{error:?}")))
+    #[pyo3(signature = (render = true))]
+    fn run_frame(&mut self, py: Python<'_>, render: bool) -> PyResult<(u32, u64, bool, u16)> {
+        self.core.set_render_enabled(render);
+        let frame = py
+            .detach(|| self.core.run_frame())
+            .map_err(|error| PyValueError::new_err(format!("{error:?}")))?;
+        Ok((
+            frame.cycles as u32,
+            self.core.frame_index,
+            self.core.cpu.halted,
+            self.core.bus.if_,
+        ))
+    }
+
+    fn set_render_enabled(&mut self, enabled: bool) {
+        self.core.set_render_enabled(enabled);
     }
 
     fn halted(&self) -> bool {
@@ -157,16 +164,17 @@ impl NativeCore {
         self.core.bus.sound_enabled = enabled;
     }
 
-    fn take_audio(&mut self) -> Vec<u8> {
-        self.core.bus.take_pcm()
+    fn take_audio<'py>(&mut self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let pcm = self.core.bus.take_pcm();
+        PyBytes::new(py, &pcm)
     }
 
     fn audio_sample_rate(&self) -> u32 {
         self.core.bus.sound_sample_rate
     }
 
-    fn framebuffer(&self) -> Vec<u8> {
-        self.core.framebuffer().to_vec()
+    fn framebuffer<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, self.core.framebuffer())
     }
 
     /// 用目前 VRAM／IO／OAM 狀態重畫整個 frame（snapshot 還原後或診斷用）。
@@ -174,8 +182,11 @@ impl NativeCore {
         self.core.render_now();
     }
 
-    fn save_state(&self) -> Vec<u8> {
-        self.core.save_state_with_hashes(self.rom_sha, self.config_sha)
+    fn save_state<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        let data = self
+            .core
+            .save_state_with_hashes(self.rom_sha, self.config_sha);
+        PyBytes::new(py, &data)
     }
 
     fn load_state(&mut self, data: &[u8]) -> PyResult<()> {
@@ -220,7 +231,7 @@ impl NativeCore {
         self.core.bus.write32(address, value);
     }
 
-    fn region(&self, name: &str) -> PyResult<Vec<u8>> {
+    fn region<'py>(&self, py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyBytes>> {
         let bytes = match name {
             "bios" => &self.core.bus.bios,
             "ewram" => &self.core.bus.ewram,
@@ -233,7 +244,7 @@ impl NativeCore {
             "sram" => &self.core.bus.sram,
             _ => return Err(PyValueError::new_err(format!("未知的記憶體區域：{name}"))),
         };
-        Ok(bytes.clone())
+        Ok(PyBytes::new(py, bytes))
     }
 
     /// 卡匣備份媒體類型（`"none"`、`"sram"`、`"flash64"`、`"flash128"`、
@@ -250,8 +261,8 @@ impl NativeCore {
     }
 
     /// 備份記憶體內容（長度＝實際 save 大小；`None` 類型時是 64 KiB 暫存）。
-    fn save_ram(&self) -> Vec<u8> {
-        self.core.bus.sram.clone()
+    fn save_ram<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        PyBytes::new(py, &self.core.bus.sram)
     }
 
     /// 匯入 `<rom>.sav`；大小必須同核心的 save media 完全一致。

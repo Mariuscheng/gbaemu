@@ -10,10 +10,11 @@ multi-process rollout 經 ``gbaemu.rl.rollout`` 仍然可行（每個 process �
 from __future__ import annotations
 
 import hashlib
+import importlib
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING
 
 from .api_types import (
     AudioMode,
@@ -25,11 +26,17 @@ from .api_types import (
     MemoryRegionInfo,
     MemoryRegionKind,
     StepResult,
+    VideoMode,
 )
-from .config import config_sha256
 from .breakpoints import BreakpointTable
+from .config import config_sha256
 from .errors import GbaEmuError
+from .memory.savedata import iter_save_paths, write_save_atomic
 from .state.snapshot import parse_snapshot
+from .video.framebuffer import HEIGHT, WIDTH, frame_bytes_to_array, slice_scanline
+
+if TYPE_CHECKING:
+    from .emulator import Emulator
 
 logger = logging.getLogger("gbaemu.native")
 
@@ -44,7 +51,7 @@ class NativeEmulator:
         *,
         rom_path: str | Path | None = None,
     ) -> None:
-        from . import _native as _ext  # lazy：未 build extension 時不影響 import
+        _ext = importlib.import_module("gbaemu._native")  # lazy：未 build extension 時不影響 import
         from .memory.cartridge import RomCartridge
         from .memory.savedata import save_path_for
 
@@ -60,13 +67,11 @@ class NativeEmulator:
         from .api_types import TimingMode
 
         functional = self._config.timing is TimingMode.FUNCTIONAL
-        self._core = _ext.NativeCore(rom, self._config_sha256, functional)
+        self._core = vars(_ext)["NativeCore"](rom, self._config_sha256, functional)
         if self._config.bios_path is not None:
             bios_data = Path(self._config.bios_path).read_bytes()
             self._core.load_bios(bios_data)
-        self._save_path = (
-            save_path_for(self._rom_path) if self._rom_path is not None else None
-        )
+        self._save_path = save_path_for(self._rom_path) if self._rom_path is not None else None
         self._load_save_file()
         self._save_baseline = bytes(self._core.save_ram())
         from .emulator import InputPort
@@ -77,11 +82,12 @@ class NativeEmulator:
         self.memory = _NativeMemory(self)
         self.video = _NativeVideo(self)
         self.audio = _NativeAudio(self)
+        self._core.set_render_enabled(self._config.video is VideoMode.FRAMEBUFFER)
         self._core.set_sound_enabled(self._config.audio is AudioMode.BUFFERED)
         self._closed = False
 
     @classmethod
-    def from_rom(cls, path: str | Path, config: EmulatorConfig | None = None) -> "NativeEmulator":
+    def from_rom(cls, path: str | Path, config: EmulatorConfig | None = None) -> NativeEmulator:
         rom_path = Path(path)
         return cls(rom_path.read_bytes(), config, rom_path=rom_path)
 
@@ -90,12 +96,13 @@ class NativeEmulator:
             raise RuntimeError("NativeEmulator 已關閉")
 
     def step_frame(self, *, render: bool = True) -> FrameResult:
-        del render  # Rust Core 目前固定 render=true
         self._ensure_open()
+        should_render = bool(render) and self._config.video is VideoMode.FRAMEBUFFER
         if self._breakpoints.active:
+            self._core.set_render_enabled(should_render)
             return self._step_frame_with_breakpoints()
         self._core.set_keyinput(self.input.keyinput_mask)
-        cycles, frame_index, halted, irq = self._core.run_frame()
+        cycles, frame_index, halted, irq = self._core.run_frame(should_render)
         return FrameResult(
             frame_index=frame_index,
             cycles=cycles,
@@ -108,13 +115,12 @@ class NativeEmulator:
     def _step_frame_with_breakpoints(self) -> FrameResult:
         """有 breakpoint 時逐條 instruction 行到下一個 frame 邊界（規格 5.3）。"""
 
+        self._core.set_keyinput(self.input.keyinput_mask)
         start_cycles = int(self._core.cpu_cycles())
         start_frame = int(self._core.ppu_frame_index())
         events: list[EmulatorEvent] = []
         while int(self._core.ppu_frame_index()) == start_frame:
-            hit = self._breakpoints.match(
-                int(self._core.pc()), bool(int(self._core.cpsr()) & 0x20)
-            )
+            hit = self._breakpoints.match(int(self._core.pc()), bool(int(self._core.cpsr()) & 0x20))
             if hit is not None:
                 events.append(
                     EmulatorEvent(
@@ -141,9 +147,9 @@ class NativeEmulator:
     def step_cycles(self, cycles: int) -> StepResult:
         """執行至多 ``cycles`` 個 cycle（規格 5.3；native 版）。
 
-        先以 Rust `peek_cycles()` 確認預算，夠才真正 step，所以唔會超出
-        請求（DMA／IRQ 額外 cycle 除外，見 TODO）。遇到 breakpoint 會
-        提前停止並回報 ``breakpoint_hit``。
+        先以 Rust `peek_cycles()` 確認預算，夠才真正 step，所以不會超出
+        請求（DMA／IRQ 額外 cycle 例外）。遇到 breakpoint 會提前停止並回報
+        ``breakpoint_hit``。
         """
 
         self._ensure_open()
@@ -158,9 +164,7 @@ class NativeEmulator:
         executed = 0
         breakpoint_hit: int | None = None
         while executed < cycles:
-            hit = self._breakpoints.match(
-                int(self._core.pc()), bool(int(self._core.cpsr()) & 0x20)
-            )
+            hit = self._breakpoints.match(int(self._core.pc()), bool(int(self._core.cpsr()) & 0x20))
             if hit is not None:
                 breakpoint_hit = hit.id
                 break
@@ -257,18 +261,14 @@ class NativeEmulator:
             EventKind.BREAKPOINT,
         }
         if event not in supported:
-            raise NotImplementedError(
-                f"NativeEmulator.run_until 尚未支援 {event.value}"
-            )
+            raise NotImplementedError(f"NativeEmulator.run_until 尚未支援 {event.value}")
 
         self._core.set_keyinput(self.input.keyinput_mask)
         executed = 0
         breakpoint_hit: int | None = None
         events: list[EmulatorEvent] = []
         while executed < max_cycles:
-            hit = self._breakpoints.match(
-                int(self._core.pc()), bool(int(self._core.cpsr()) & 0x20)
-            )
+            hit = self._breakpoints.match(int(self._core.pc()), bool(int(self._core.cpsr()) & 0x20))
             if hit is not None:
                 breakpoint_hit = hit.id
                 if event is EventKind.BREAKPOINT:
@@ -294,28 +294,28 @@ class NativeEmulator:
             vcount = int(self.vcount)
             hblank = self._core.in_hblank()
             if_flags = int(self._core.if_flags())
-            hit = False
+            event_hit = False
             if event is EventKind.FRAME_BOUNDARY:
                 # Rust core 的 `frame_index` 只喺 run_frame() 更新，單步時用
                 # PPU 自己的 frame counter。
-                hit = frame != before_frame
+                event_hit = frame != before_frame
             elif event is EventKind.VBLANK_START:
-                hit = before_vcount < 160 <= vcount
+                event_hit = before_vcount < 160 <= vcount
             elif event is EventKind.VBLANK_END:
-                hit = (before_vcount >= 160 > vcount) or (
+                event_hit = (before_vcount >= 160 > vcount) or (
                     before_vcount == 227 and vcount == 0
                 )
             elif event is EventKind.HBLANK:
-                hit = hblank and not before_hblank
+                event_hit = hblank and not before_hblank
             elif event is EventKind.IRQ:
-                hit = bool(self._core.irq_pending())
+                event_hit = bool(self._core.irq_pending())
             elif event is EventKind.HALT:
-                hit = bool(self.halted)
+                event_hit = bool(self.halted)
             elif event is EventKind.TIMER_OVERFLOW:
-                hit = bool((if_flags ^ before_if) & 0x0078)
+                event_hit = bool((if_flags ^ before_if) & 0x0078)
             elif event is EventKind.DMA_COMPLETE:
-                hit = bool((if_flags ^ before_if) & 0x0F00)
-            if hit:
+                event_hit = bool((if_flags ^ before_if) & 0x0F00)
+            if event_hit:
                 events.append(
                     EmulatorEvent(
                         kind=event,
@@ -342,16 +342,12 @@ class NativeEmulator:
             events=tuple(events),
         )
 
-    def game_area(
-        self, layer: int | None = None, *, include_attributes: bool = False
-    ):
+    def game_area(self, layer: int | None = None, *, include_attributes: bool = False):
         """回傳 BG tile map（PyBoy ``game_area()`` 風格；native 版）。"""
 
         from .video.tilemap import read_game_area
 
-        return read_game_area(
-            self, layer=layer, include_attributes=include_attributes
-        )
+        return read_game_area(self, layer=layer, include_attributes=include_attributes)
 
     def pause(self) -> None:
         """目前係 no-op；保留 API 給呼叫端（停止推進請停止呼叫 step_*）。"""
@@ -365,20 +361,16 @@ class NativeEmulator:
         if self._save_path is None:
             raise GbaEmuError("cartridge 沒有 ROM 路徑，無法寫回磁碟")
         data = bytes(self._core.save_ram())
-        temporary = self._save_path.with_name(self._save_path.name + ".tmp")
-        temporary.write_bytes(data)
-        os.replace(temporary, self._save_path)
+        write_save_atomic(self._save_path, data)
         self._save_baseline = data
 
     def _load_save_file(self) -> None:
-        """先讀 ``<rom stem>.sav``，冇就退回舊式 ``<rom 全名>.sav``。"""
+        """先讀 ``<rom stem>.sav``，沒有就退回舊式 ``<rom 全名>.sav``。"""
 
         if self._rom_path is None:
             return
-        from .memory.savedata import legacy_save_path_for
-
-        for path in (self._save_path, legacy_save_path_for(self._rom_path)):
-            if path is None or not path.exists():
+        for path in iter_save_paths(self._rom_path):
+            if not path.exists():
                 continue
             data = path.read_bytes()
             try:
@@ -549,13 +541,14 @@ class _NativeMemory:
             kind=kind,
             base=self._BASES[kind],
             size=len(data),
-            read_only=kind in (MemoryRegionKind.BIOS, MemoryRegionKind.ROM, MemoryRegionKind.OPEN_BUS),
+            read_only=kind
+            in (MemoryRegionKind.BIOS, MemoryRegionKind.ROM, MemoryRegionKind.OPEN_BUS),
         )
 
 
 class _NativeVideo:
-    width = 240
-    height = 160
+    width = WIDTH
+    height = HEIGHT
 
     def __init__(self, emu: NativeEmulator) -> None:
         self._emu = emu
@@ -565,15 +558,10 @@ class _NativeVideo:
         return self._emu.framebuffer()
 
     def read_frame_array(self):
-        import numpy as np
-
-        return np.frombuffer(self._emu.framebuffer(), dtype=np.uint8).reshape(160, 240, 3).copy()
+        return frame_bytes_to_array(self._emu.framebuffer())
 
     def read_scanline(self, line: int) -> bytes:
-        if not 0 <= line < 160:
-            raise ValueError("scanline 必須在 0-159")
-        start = line * 240 * 3
-        return self._emu.framebuffer()[start : start + 240 * 3]
+        return slice_scanline(self._emu.framebuffer(), line)
 
 
 class _NativeAudio:
@@ -592,15 +580,28 @@ __all__ = ["NativeEmulator", "open_emulator"]
 
 
 def open_emulator(
-    rom_path: str | Path, config: EmulatorConfig | None = None
-) -> Any:
-    """依 ``GBAEMU_BACKEND`` 選擇 backend；默認仍是 Python reference。"""
+    rom_path: str | Path,
+    config: EmulatorConfig | None = None,
+    *,
+    default_backend: str = "python",
+) -> Emulator | NativeEmulator:
+    """依 ``GBAEMU_BACKEND`` 選擇 backend（``python``／``rust``／``auto``）。"""
 
-    backend = os.environ.get("GBAEMU_BACKEND", "python")
+    backend = os.environ.get("GBAEMU_BACKEND", default_backend).lower()
     if backend == "rust":
         return NativeEmulator.from_rom(rom_path, config)
+    if backend == "auto":
+        try:
+            return NativeEmulator.from_rom(rom_path, config)
+        except ImportError:
+            logger.info("gbaemu._native 未 build；改用 Python backend")
+        except (OSError, RuntimeError, ValueError, GbaEmuError) as exc:
+            logger.warning("NativeEmulator 初始化失敗（%s）；改用 Python backend", exc)
+        from .emulator import Emulator
+
+        return Emulator._from_rom_python(rom_path, config=config)
     if backend == "python":
         from .emulator import Emulator
 
-        return Emulator.from_rom(rom_path, config=config)
+        return Emulator._from_rom_python(rom_path, config=config)
     raise ValueError(f"未知的 GBAEMU_BACKEND：{backend!r}")
